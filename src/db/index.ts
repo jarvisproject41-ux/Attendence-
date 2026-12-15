@@ -1,0 +1,518 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import * as schema from './schema.ts';
+
+declare global {
+  var _sqliteConnection: Database.Database | undefined;
+  var _sqliteDrizzleDb: BetterSQLite3Database<typeof schema> | undefined;
+  var _sqliteInitialized: boolean | undefined;
+}
+
+const DEFAULT_DB_PATH = path.resolve(process.cwd(), 'data', 'datapilot.db');
+
+export function getSqliteDbPath(): string {
+  return process.env.SQLITE_DB_PATH
+    ? path.resolve(process.env.SQLITE_DB_PATH)
+    : DEFAULT_DB_PATH;
+}
+
+function initializeSchema(sqlite: Database.Database) {
+  if (global._sqliteInitialized) return;
+
+  sqlite.pragma('journal_mode = WAL');
+  sqlite.pragma('foreign_keys = ON');
+  sqlite.pragma('busy_timeout = 5000');
+
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS organizations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      academic_year TEXT NOT NULL DEFAULT '2026-2027',
+      settings TEXT NOT NULL DEFAULT '{"allowStudentHistory":true,"requirePhotoConsent":true,"photoRetentionDays":365,"allowManualCheckInByTeacher":true,"qrPassExpiryDays":365,"defaultCheckInCutoff":"09:30"}',
+      created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
+    CREATE TABLE IF NOT EXISTS user_profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      uid TEXT NOT NULL UNIQUE,
+      email TEXT NOT NULL UNIQUE,
+      full_name TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'student',
+      password_hash TEXT,
+      password_salt TEXT,
+      passkey_credentials TEXT NOT NULL DEFAULT '[]',
+      reset_token_hash TEXT,
+      reset_token_expires_at INTEGER,
+      token_version INTEGER NOT NULL DEFAULT 1,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
+    CREATE TABLE IF NOT EXISTS organization_members (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES user_profiles(id) ON DELETE CASCADE,
+      role TEXT NOT NULL DEFAULT 'student',
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS org_member_unique_idx
+      ON organization_members (organization_id, user_id);
+
+    CREATE TABLE IF NOT EXISTS classes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      academic_year TEXT NOT NULL DEFAULT '2026-2027',
+      capacity INTEGER NOT NULL DEFAULT 60,
+      description TEXT DEFAULT '',
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS classes_org_idx ON classes (organization_id);
+
+    CREATE TABLE IF NOT EXISTS divisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      capacity INTEGER NOT NULL DEFAULT 40,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS division_class_name_idx
+      ON divisions (class_id, name);
+
+    CREATE TABLE IF NOT EXISTS subjects (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      code TEXT DEFAULT '',
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS subjects_org_name_idx
+      ON subjects (organization_id, name);
+
+    CREATE TABLE IF NOT EXISTS teachers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      teacher_code TEXT NOT NULL,
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      phone TEXT DEFAULT '',
+      subjects_list TEXT NOT NULL DEFAULT '[]',
+      can_mark_attendance INTEGER NOT NULL DEFAULT 1,
+      can_scan_qr INTEGER NOT NULL DEFAULT 1,
+      can_manual_verify INTEGER NOT NULL DEFAULT 1,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS teachers_org_code_idx
+      ON teachers (organization_id, teacher_code);
+    CREATE INDEX IF NOT EXISTS teachers_email_idx ON teachers (email);
+
+    CREATE TABLE IF NOT EXISTS teacher_assignments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      teacher_id INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+      class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+      division_id INTEGER REFERENCES divisions(id) ON DELETE CASCADE,
+      subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL,
+      subject_name TEXT DEFAULT '',
+      is_class_teacher INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS teacher_assignments_teacher_idx
+      ON teacher_assignments (teacher_id);
+    CREATE INDEX IF NOT EXISTS teacher_assignments_class_idx
+      ON teacher_assignments (class_id, division_id);
+
+    CREATE TABLE IF NOT EXISTS class_schedules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+      division_id INTEGER NOT NULL REFERENCES divisions(id) ON DELETE CASCADE,
+      subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL,
+      subject_name TEXT NOT NULL,
+      teacher_id INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+      weekday INTEGER NOT NULL,
+      start_time TEXT NOT NULL,
+      end_time TEXT NOT NULL,
+      room_number TEXT DEFAULT '',
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS schedules_class_day_idx
+      ON class_schedules (class_id, division_id, weekday);
+    CREATE INDEX IF NOT EXISTS schedules_teacher_day_idx
+      ON class_schedules (teacher_id, weekday);
+
+    CREATE TABLE IF NOT EXISTS students (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      student_code TEXT NOT NULL,
+      user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      full_name TEXT NOT NULL,
+      roll_number TEXT NOT NULL,
+      class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+      division_id INTEGER NOT NULL REFERENCES divisions(id) ON DELETE CASCADE,
+      email TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      guardian_name TEXT DEFAULT '',
+      guardian_contact TEXT DEFAULT '',
+      address TEXT DEFAULT '',
+      date_of_birth TEXT DEFAULT '',
+      admission_number TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      photo_consent INTEGER NOT NULL DEFAULT 0,
+      photo_consent_at INTEGER,
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS students_org_code_idx
+      ON students (organization_id, student_code);
+    CREATE UNIQUE INDEX IF NOT EXISTS students_class_div_roll_idx
+      ON students (class_id, division_id, roll_number);
+    CREATE INDEX IF NOT EXISTS students_org_class_idx
+      ON students (organization_id, class_id);
+
+    CREATE TABLE IF NOT EXISTS student_photos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL UNIQUE REFERENCES students(id) ON DELETE CASCADE,
+      mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+      image_data TEXT NOT NULL,
+      consent_given INTEGER NOT NULL DEFAULT 1,
+      consent_by TEXT DEFAULT '',
+      retention_days INTEGER NOT NULL DEFAULT 365,
+      captured_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS student_photos_student_idx
+      ON student_photos (student_id);
+
+    CREATE TABLE IF NOT EXISTS student_qr_passes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL UNIQUE,
+      token_value TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      issued_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      revoked_at INTEGER,
+      last_scanned_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS qr_passes_student_idx
+      ON student_qr_passes (student_id, status);
+
+    CREATE TABLE IF NOT EXISTS attendance_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+      division_id INTEGER NOT NULL REFERENCES divisions(id) ON DELETE CASCADE,
+      attendance_date TEXT NOT NULL,
+      qr_session_token TEXT NOT NULL,
+      created_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS attendance_session_unique_idx
+      ON attendance_sessions (class_id, division_id, attendance_date);
+
+    CREATE TABLE IF NOT EXISTS attendance_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      session_id INTEGER NOT NULL REFERENCES attendance_sessions(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+      division_id INTEGER NOT NULL REFERENCES divisions(id) ON DELETE CASCADE,
+      attendance_date TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'not_checked_in',
+      check_in_time INTEGER,
+      check_out_time INTEGER,
+      check_out_method TEXT DEFAULT '',
+      check_out_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      verification_method TEXT DEFAULT 'manual_register',
+      verification_status TEXT DEFAULT 'none',
+      marked_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      teacher_id INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
+      notes TEXT DEFAULT '',
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS attendance_student_date_idx
+      ON attendance_records (student_id, attendance_date);
+    CREATE INDEX IF NOT EXISTS attendance_class_date_idx
+      ON attendance_records (class_id, division_id, attendance_date);
+
+    CREATE TABLE IF NOT EXISTS photo_verification_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      attendance_date TEXT NOT NULL,
+      qr_pass_id INTEGER REFERENCES student_qr_passes(id) ON DELETE SET NULL,
+      live_photo_data TEXT NOT NULL,
+      verification_result TEXT NOT NULL,
+      rejection_reason TEXT DEFAULT '',
+      verified_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      teacher_id INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
+      verified_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS photo_verif_student_date_idx
+      ON photo_verification_records (student_id, attendance_date);
+
+    CREATE TABLE IF NOT EXISTS manual_id_verifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      attendance_date TEXT NOT NULL,
+      id_document_type TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      verified_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      teacher_id INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
+      verified_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS manual_id_verif_student_idx
+      ON manual_id_verifications (student_id, attendance_date);
+
+    CREATE TABLE IF NOT EXISTS google_connections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES user_profiles(id) ON DELETE CASCADE,
+      google_email TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'connected',
+      connected_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
+    CREATE TABLE IF NOT EXISTS connected_spreadsheets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      connection_id INTEGER REFERENCES google_connections(id) ON DELETE SET NULL,
+      spreadsheet_id TEXT NOT NULL,
+      spreadsheet_name TEXT NOT NULL,
+      worksheet_name TEXT NOT NULL,
+      column_mapping TEXT NOT NULL DEFAULT '{}',
+      last_synced_at INTEGER,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
+    CREATE TABLE IF NOT EXISTS import_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      source TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      total_rows INTEGER NOT NULL DEFAULT 0,
+      imported_count INTEGER NOT NULL DEFAULT 0,
+      skipped_count INTEGER NOT NULL DEFAULT 0,
+      error_count INTEGER NOT NULL DEFAULT 0,
+      errors TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
+    CREATE TABLE IF NOT EXISTS sync_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      spreadsheet_record_id INTEGER REFERENCES connected_spreadsheets(id) ON DELETE SET NULL,
+      user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      rows_synced INTEGER NOT NULL DEFAULT 0,
+      duplicate_count INTEGER NOT NULL DEFAULT 0,
+      error_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'success',
+      error_log TEXT DEFAULT '',
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
+    CREATE TABLE IF NOT EXISTS reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      report_type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      filters TEXT NOT NULL DEFAULT '{}',
+      format TEXT NOT NULL DEFAULT 'view',
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
+    CREATE TABLE IF NOT EXISTS activity_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      user_name TEXT NOT NULL,
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT DEFAULT '',
+      reference_text TEXT DEFAULT '',
+      verification_method TEXT DEFAULT '—',
+      result TEXT NOT NULL DEFAULT 'Success',
+      details TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS activity_logs_org_created_idx
+      ON activity_logs (organization_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES user_profiles(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      is_read INTEGER NOT NULL DEFAULT 0,
+      metadata TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS notifications_org_user_idx
+      ON notifications (organization_id, user_id);
+
+    CREATE TABLE IF NOT EXISTS auth_lockouts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      identifier_key TEXT NOT NULL UNIQUE,
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      last_failed_at INTEGER,
+      locked_until INTEGER,
+      last_ip TEXT DEFAULT '',
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
+    CREATE TABLE IF NOT EXISTS security_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      email TEXT DEFAULT '',
+      event_type TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'info',
+      ip_address TEXT DEFAULT '',
+      user_agent TEXT DEFAULT '',
+      path TEXT DEFAULT '',
+      method TEXT DEFAULT '',
+      details TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS security_events_org_created_idx
+      ON security_events (organization_id, created_at);
+    CREATE INDEX IF NOT EXISTS security_events_type_idx
+      ON security_events (event_type, created_at);
+
+    CREATE TABLE IF NOT EXISTS sms_settings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL UNIQUE REFERENCES organizations(id) ON DELETE CASCADE,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      demo_mode INTEGER NOT NULL DEFAULT 0,
+      demo_sender_number TEXT NOT NULL DEFAULT '+919810000000',
+      gateway_provider TEXT NOT NULL DEFAULT 'msg91',
+      sender_id TEXT NOT NULL DEFAULT 'DTPILT',
+      country_code TEXT NOT NULL DEFAULT '+91',
+      dlt_entity_id TEXT DEFAULT '',
+      dlt_check_in_template_id TEXT DEFAULT '',
+      dlt_check_out_template_id TEXT DEFAULT '',
+      check_in_message_template TEXT NOT NULL DEFAULT 'Dear Parent, {{studentName}} checked in at school on {{date}} at {{time}}. - {{senderId}}',
+      check_out_message_template TEXT NOT NULL DEFAULT 'Dear Parent, {{studentName}} checked out from school on {{date}} at {{time}}. - {{senderId}}',
+      updated_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
+    CREATE TABLE IF NOT EXISTS sms_notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      attendance_record_id INTEGER NOT NULL REFERENCES attendance_records(id) ON DELETE CASCADE,
+      attendance_date TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      recipient_phone TEXT NOT NULL DEFAULT '',
+      sender_identity TEXT NOT NULL DEFAULT '',
+      message_body TEXT NOT NULL DEFAULT '',
+      gateway_provider TEXT NOT NULL DEFAULT 'msg91',
+      dlt_template_id TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      provider_message_id TEXT DEFAULT '',
+      provider_response TEXT DEFAULT '',
+      error_message TEXT DEFAULT '',
+      attempt_count INTEGER NOT NULL DEFAULT 1,
+      event_timestamp INTEGER NOT NULL DEFAULT (unixepoch()),
+      sent_at INTEGER,
+      delivered_at INTEGER,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS sms_notif_idempotency_idx
+      ON sms_notifications (idempotency_key);
+    CREATE UNIQUE INDEX IF NOT EXISTS sms_notif_record_event_idx
+      ON sms_notifications (attendance_record_id, event_type);
+    CREATE UNIQUE INDEX IF NOT EXISTS sms_notif_student_date_event_idx
+      ON sms_notifications (organization_id, student_id, attendance_date, event_type);
+    CREATE INDEX IF NOT EXISTS sms_notif_org_event_created_idx
+      ON sms_notifications (organization_id, event_type, created_at);
+  `);
+
+  const userProfileCols = sqlite
+    .prepare('PRAGMA table_info(user_profiles)')
+    .all() as Array<{ name: string }>;
+  if (!userProfileCols.some((c) => c.name === 'token_version')) {
+    sqlite.exec('ALTER TABLE user_profiles ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;');
+  }
+
+  const attendanceCols = sqlite
+    .prepare('PRAGMA table_info(attendance_records)')
+    .all() as Array<{ name: string }>;
+  if (!attendanceCols.some((c) => c.name === 'check_out_time')) {
+    sqlite.exec('ALTER TABLE attendance_records ADD COLUMN check_out_time INTEGER;');
+  }
+  if (!attendanceCols.some((c) => c.name === 'check_out_method')) {
+    sqlite.exec("ALTER TABLE attendance_records ADD COLUMN check_out_method TEXT DEFAULT '';");
+  }
+  if (!attendanceCols.some((c) => c.name === 'check_out_by_user_id')) {
+    sqlite.exec(
+      'ALTER TABLE attendance_records ADD COLUMN check_out_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL;'
+    );
+  }
+
+  const smsSettingsCols = sqlite
+    .prepare('PRAGMA table_info(sms_settings)')
+    .all() as Array<{ name: string }>;
+  if (!smsSettingsCols.some((c) => c.name === 'demo_mode')) {
+    sqlite.exec('ALTER TABLE sms_settings ADD COLUMN demo_mode INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!smsSettingsCols.some((c) => c.name === 'demo_sender_number')) {
+    sqlite.exec(
+      "ALTER TABLE sms_settings ADD COLUMN demo_sender_number TEXT NOT NULL DEFAULT '+919810000000';"
+    );
+  }
+
+  global._sqliteInitialized = true;
+}
+
+export function getSqliteClient(): Database.Database {
+  if (!global._sqliteConnection) {
+    const dbPath = getSqliteDbPath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    global._sqliteConnection = new Database(dbPath);
+    initializeSchema(global._sqliteConnection);
+  }
+  return global._sqliteConnection;
+}
+
+export function initDatabase() {
+  const client = getSqliteClient();
+  initializeSchema(client);
+  return client;
+}
+
+const sqlite = getSqliteClient();
+
+export const db =
+  global._sqliteDrizzleDb ||
+  (global._sqliteDrizzleDb = drizzle(sqlite, { schema }));
