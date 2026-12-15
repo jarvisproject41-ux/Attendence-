@@ -270,14 +270,27 @@ export const students = sqliteTable(
       .notNull(),
     email: text('email').default(''),
     phone: text('phone').default(''),
+    fatherName: text('father_name').default(''),
+    motherName: text('mother_name').default(''),
     guardianName: text('guardian_name').default(''),
     guardianContact: text('guardian_contact').default(''),
+    alternateMobile: text('alternate_mobile').default(''),
+    whatsappNumber: text('whatsapp_number').default(''),
+    emergencyContact: text('emergency_contact').default(''),
+    gender: text('gender').default(''),
+    bloodGroup: text('blood_group').default(''),
+    admissionDate: text('admission_date').default(''),
     address: text('address').default(''),
+    city: text('city').default(''),
+    state: text('state').default(''),
+    pinCode: text('pin_code').default(''),
     dateOfBirth: text('date_of_birth').default(''),
     admissionNumber: text('admission_number').default(''),
     notes: text('notes').default(''),
     photoConsent: integer('photo_consent', { mode: 'boolean' }).notNull().default(false),
     photoConsentAt: integer('photo_consent_at', { mode: 'timestamp' }),
+    isSampleRecord: integer('is_sample_record', { mode: 'boolean' }).notNull().default(false),
+    contactVerified: integer('contact_verified', { mode: 'boolean' }).notNull().default(true),
     isDemo: integer('is_demo', { mode: 'boolean' }).notNull().default(false),
     isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
     createdAt: integer('created_at', { mode: 'timestamp' })
@@ -295,6 +308,7 @@ export const students = sqliteTable(
       table.rollNumber
     ),
     index('students_org_class_idx').on(table.organizationId, table.classId),
+    index('students_admission_idx').on(table.organizationId, table.admissionNumber),
   ]
 );
 
@@ -674,8 +688,6 @@ export const smsSettings = sqliteTable('sms_settings', {
     .notNull()
     .unique(),
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(false),
-  demoMode: integer('demo_mode', { mode: 'boolean' }).notNull().default(false),
-  demoSenderNumber: text('demo_sender_number').notNull().default('+919810000000'),
   gatewayProvider: text('gateway_provider').notNull().default('msg91'), // 'msg91' | 'fast2sms' | 'twilio' | 'custom_dlt_webhook'
   senderId: text('sender_id').notNull().default('DTPILT'),
   countryCode: text('country_code').notNull().default('+91'),
@@ -684,10 +696,10 @@ export const smsSettings = sqliteTable('sms_settings', {
   dltCheckOutTemplateId: text('dlt_check_out_template_id').default(''),
   checkInMessageTemplate: text('check_in_message_template')
     .notNull()
-    .default('Dear Parent, {{studentName}} checked in at school on {{date}} at {{time}}. - {{senderId}}'),
+    .default('Dear Parent, Your child {{student_name}} has successfully checked in at {{time}}. Thank you.'),
   checkOutMessageTemplate: text('check_out_message_template')
     .notNull()
-    .default('Dear Parent, {{studentName}} checked out from school on {{date}} at {{time}}. - {{senderId}}'),
+    .default('Dear Parent, Your child {{student_name}} has successfully checked out at {{time}}. Thank you.'),
   updatedByUserId: integer('updated_by_user_id').references(() => userProfiles.id, {
     onDelete: 'set null',
   }),
@@ -717,7 +729,7 @@ export const smsNotifications = sqliteTable(
     messageBody: text('message_body').notNull().default(''),
     gatewayProvider: text('gateway_provider').notNull().default('msg91'),
     dltTemplateId: text('dlt_template_id').default(''),
-    status: text('status').notNull().default('pending'), // 'pending' | 'sent' | 'delivered' | 'failed' | 'demo_only'
+    status: text('status').notNull().default('pending'), // 'pending' | 'sent' | 'delivered' | 'failed'
     providerMessageId: text('provider_message_id').default(''),
     providerResponse: text('provider_response').default(''),
     errorMessage: text('error_message').default(''),

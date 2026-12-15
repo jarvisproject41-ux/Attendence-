@@ -40,6 +40,7 @@ router.get('/', async (req: AuthRequest, res) => {
       .from(classes)
       .where(eq(classes.organizationId, authUser.organizationId))
       .orderBy(asc(classes.name));
+    classRows.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 
     let allowedDivisionsByClass: Map<number, number[] | null> | null = null;
 

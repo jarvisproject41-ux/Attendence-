@@ -314,6 +314,21 @@ router.get('/summary', async (req: AuthRequest, res) => {
           };
         });
 
+    const sortedClassBreakdown = Array.from(classBreakdownMap.values()).sort(
+      (a, b) =>
+        a.className.localeCompare(b.className, undefined, { numeric: true }) ||
+        a.divisionName.localeCompare(b.divisionName)
+    );
+
+    if (isSingleDay) {
+      detailedRows.sort(
+        (a, b) =>
+          a.className.localeCompare(b.className, undefined, { numeric: true }) ||
+          a.divisionName.localeCompare(b.divisionName) ||
+          a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true })
+      );
+    }
+
     res.json({
       range: { startDate, endDate, reportType },
       metrics: {
@@ -327,7 +342,7 @@ router.get('/summary', async (req: AuthRequest, res) => {
         rejectedVerificationCount,
       },
       dailyTrend,
-      classBreakdown: Array.from(classBreakdownMap.values()),
+      classBreakdown: sortedClassBreakdown,
       teacherActivity: Array.from(teacherActivityMap.values()),
       rows: detailedRows,
     });

@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   Filter,
   LogOut,
+  MessageSquare,
   MoreHorizontal,
   Plus,
   QrCode,
@@ -20,9 +21,12 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { downloadCsv } from '../lib/exportUtils.ts';
-import type { AttendanceRow, AuthUser, ClassItem } from '../types.ts';
+import type { AttendanceRow, AuthUser, ClassItem, SmsDispatchOutcome } from '../types.ts';
 import { CsvImportModal } from './CsvImportModal.tsx';
-import { PhotoVerificationModal } from './PhotoVerificationModal.tsx';
+import {
+  PhotoVerificationModal,
+  type ScanCompletionFeedback,
+} from './PhotoVerificationModal.tsx';
 import { QrPassModal } from './QrPassModal.tsx';
 import { StudentDetailModal } from './StudentDetailModal.tsx';
 import { StudentFormModal } from './StudentFormModal.tsx';
@@ -108,6 +112,7 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
   const [sessionQrToken, setSessionQrToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [smsFeedback, setSmsFeedback] = useState<ScanCompletionFeedback | null>(null);
 
   const [showClassDropdown, setShowClassDropdown] = useState(false);
   const [showCheckInDropdown, setShowCheckInDropdown] = useState(false);
@@ -187,15 +192,26 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
       return;
     }
     try {
-      await apiRequest('/api/attendance/mark', {
-        method: 'POST',
-        body: JSON.stringify({
-          studentId,
-          attendanceDate: selectedDate,
-          status,
-          isCorrection,
-        }),
-      });
+      const res = await apiRequest<{ smsOutcome?: SmsDispatchOutcome | null }>(
+        '/api/attendance/mark',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            studentId,
+            attendanceDate: selectedDate,
+            status,
+            isCorrection,
+          }),
+        }
+      );
+      if (status === 'present') {
+        const stu = rows.find((r) => r.studentId === studentId);
+        setSmsFeedback({
+          action: 'check_in',
+          studentName: stu?.fullName || 'Student',
+          smsOutcome: res.smsOutcome || null,
+        });
+      }
       await loadRegister();
       onRefreshClasses();
     } catch (err: unknown) {
@@ -210,13 +226,22 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
       return;
     }
     try {
-      await apiRequest('/api/attendance/checkout', {
-        method: 'POST',
-        body: JSON.stringify({
-          studentId,
-          attendanceDate: selectedDate,
-          method: 'manual_register',
-        }),
+      const res = await apiRequest<{ smsOutcome?: SmsDispatchOutcome | null }>(
+        '/api/attendance/checkout',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            studentId,
+            attendanceDate: selectedDate,
+            method: 'manual_register',
+          }),
+        }
+      );
+      const stu = rows.find((r) => r.studentId === studentId);
+      setSmsFeedback({
+        action: 'check_out',
+        studentName: stu?.fullName || 'Student',
+        smsOutcome: res.smsOutcome || null,
       });
       await loadRegister();
       onRefreshClasses();
@@ -352,7 +377,7 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
               )}
 
               {showClassDropdown && (
-                <div className="absolute left-0 top-9 z-30 w-64 bg-white border border-[#E5ECF8] rounded-2xl shadow-lg py-1.5">
+                <div className="absolute left-0 top-9 z-30 w-64 max-h-80 overflow-y-auto bg-white border border-[#E5ECF8] rounded-2xl shadow-lg py-1.5">
                   {classes.map((cls) => (
                     <div key={cls.id} className="px-2 py-1">
                       <div className="px-2 py-1 text-[11px] font-semibold text-[#64748B]">
@@ -376,7 +401,7 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
                                   : 'text-[#263247] hover:bg-[#F8FAFF]'
                               }`}
                             >
-                              <span>Division {div.name}</span>
+                              <span>Section {div.name}</span>
                               <span className="font-mono text-[11px] text-[#64748B]">
                                 {div.studentCount ?? 0}
                               </span>
@@ -395,13 +420,7 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
                 {formatReadableDate(selectedDate)}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="font-medium text-[#263247]">Division {activeDivision.name}</span>
-              {activeClass.isDemo && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-[#94A3B8]">Demo Class</span>
-                </>
-              )}
+              <span className="font-medium text-[#263247]">Section {activeDivision.name}</span>
             </div>
           </div>
         </div>
@@ -658,6 +677,82 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
         </div>
       )}
 
+      {smsFeedback && smsFeedback.action !== 'rejected' && (
+        <div
+          className={`mb-4 p-3 rounded-xl border text-xs flex items-start justify-between gap-3 ${
+            smsFeedback.smsOutcome?.status === 'failed'
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : smsFeedback.smsOutcome?.disabled
+                ? 'bg-[#F8FAFF] border-[#DCE5F5] text-[#263247]'
+                : smsFeedback.action === 'check_out'
+                  ? 'bg-[#A78BFA]/10 border-[#A78BFA]/35 text-[#263247]'
+                  : 'bg-[#55BFA5]/12 border-[#55BFA5]/35 text-[#263247]'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <MessageSquare
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                smsFeedback.smsOutcome?.status === 'failed'
+                  ? 'text-amber-600'
+                  : smsFeedback.action === 'check_out'
+                    ? 'text-[#6D4CD9]'
+                    : 'text-[#2E856F]'
+              }`}
+            />
+            <div className="min-w-0">
+              <div className="font-semibold flex flex-wrap items-center gap-1.5">
+                <span>
+                  {smsFeedback.action === 'check_in'
+                    ? `${smsFeedback.studentName} checked in`
+                    : `${smsFeedback.studentName} checked out`}
+                </span>
+                {(smsFeedback.smsOutcome?.status === 'sent' ||
+                  smsFeedback.smsOutcome?.status === 'delivered') && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#55BFA5]/20 text-[#2E856F] font-mono text-[10px]">
+                    PARENT SMS SENT
+                  </span>
+                )}
+              </div>
+              {smsFeedback.smsOutcome?.triggered && smsFeedback.smsOutcome.status !== 'failed' && (
+                <div className="text-[#475569] mt-0.5 whitespace-pre-wrap">
+                  Parent ({smsFeedback.smsOutcome.recipientPhone}): &ldquo;
+                  {smsFeedback.smsOutcome.messageBody}&rdquo;
+                </div>
+              )}
+              {smsFeedback.smsOutcome?.status === 'failed' && (
+                <div className="text-amber-800 mt-0.5">
+                  Parent SMS could not be sent: {smsFeedback.smsOutcome.errorMessage}
+                </div>
+              )}
+              {smsFeedback.smsOutcome?.duplicatePrevented && (
+                <div className="text-[#64748B] mt-0.5">
+                  Parent notification was already recorded for this event today.
+                </div>
+              )}
+              {smsFeedback.smsOutcome?.disabled && (
+                <div className="text-[#64748B] mt-0.5">
+                  Automatic parent SMS is currently disabled in Settings.
+                </div>
+              )}
+              {smsFeedback.smsOutcome?.unverifiedSampleContact && (
+                <div className="text-[#64748B] mt-0.5">
+                  Attendance recorded. Automatic SMS is paused until this student&apos;s parent
+                  contact is updated and verified.
+                </div>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSmsFeedback(null)}
+            className="p-1 rounded-lg text-[#94A3B8] hover:text-[#263247] shrink-0"
+            aria-label="Dismiss message notice"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Main Digital Class Register Card (Preserves clean OneTap simplicity) */}
       <div className="dp-card overflow-visible">
         {/* Filter Tabs + Search Row */}
@@ -707,7 +802,7 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search by name, roll no, or code"
+                placeholder="Search by name, roll, code, or admission"
                 className="w-full h-8 pl-8 pr-3 text-xs border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
               />
             </div>
@@ -1040,11 +1135,15 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
           classStudents={rows}
           initialStudentForManual={manualIdStudent}
           canConfirmVerify={canManualVerify}
+          canScanQr={canScanQr}
           onClose={() => {
             setShowScannerModal(false);
             setManualIdStudent(null);
           }}
-          onCompleted={() => {
+          onCompleted={(feedback) => {
+            if (feedback) {
+              setSmsFeedback(feedback);
+            }
             loadRegister();
             onRefreshClasses();
           }}

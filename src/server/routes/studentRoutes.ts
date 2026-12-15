@@ -35,17 +35,68 @@ import {
   validateImageDataUri,
   ValidationError,
 } from '../security/validation.ts';
+import { normalizeParentPhoneNumber } from '../services/smsService.ts';
 
 const router = Router();
 router.use(requireAuth);
+
+function normalizeOptionalPhone(value: unknown, fieldLabel: string): string {
+  const raw = sanitizeText(value, 40);
+  if (!raw) return '';
+  const check = normalizeParentPhoneNumber(raw);
+  if (!check.valid) {
+    throw new ValidationError(check.reason ? `${fieldLabel}: ${check.reason}` : `Invalid ${fieldLabel}`);
+  }
+  return check.e164;
+}
+
+const VALID_GENDERS = new Set(['Male', 'Female', 'Other', '']);
+
+function parseOptionalGender(value: unknown): string {
+  const clean = sanitizeText(value, 20);
+  if (!clean) return '';
+  const normalized =
+    clean.toLowerCase() === 'male' || clean.toLowerCase() === 'm'
+      ? 'Male'
+      : clean.toLowerCase() === 'female' || clean.toLowerCase() === 'f'
+        ? 'Female'
+        : clean.toLowerCase() === 'other'
+          ? 'Other'
+          : '';
+  if (!normalized || !VALID_GENDERS.has(normalized)) {
+    throw new ValidationError('Gender must be Male, Female, or Other');
+  }
+  return normalized;
+}
+
+function parseOptionalIsoDateField(value: unknown, label: string): string {
+  const clean = sanitizeText(value, 20);
+  if (!clean) return '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    throw new ValidationError(`${label} must be in YYYY-MM-DD format`);
+  }
+  return clean;
+}
 
 router.get('/', async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
     const classIdFilter = parseOptionalPositiveInt(req.query.classId, 'classId');
     const divisionIdFilter = parseOptionalPositiveInt(req.query.divisionId, 'divisionId');
+    const statusFilter =
+      req.query.status === 'all' || req.query.status === 'inactive'
+        ? req.query.status
+        : 'active';
     const search = sanitizeText(req.query.search, 100).toLowerCase();
     const sortBy = req.query.sort === 'name' ? 'name' : 'roll';
+
+    const whereClause =
+      statusFilter === 'all'
+        ? eq(students.organizationId, authUser.organizationId)
+        : and(
+            eq(students.organizationId, authUser.organizationId),
+            eq(students.isActive, statusFilter === 'active')
+          );
 
     let rows = await db
       .select({
@@ -59,14 +110,27 @@ router.get('/', async (req: AuthRequest, res) => {
         divisionName: divisions.name,
         email: students.email,
         phone: students.phone,
+        fatherName: students.fatherName,
+        motherName: students.motherName,
         guardianName: students.guardianName,
         guardianContact: students.guardianContact,
+        alternateMobile: students.alternateMobile,
+        whatsappNumber: students.whatsappNumber,
+        emergencyContact: students.emergencyContact,
+        gender: students.gender,
+        bloodGroup: students.bloodGroup,
+        admissionDate: students.admissionDate,
         address: students.address,
+        city: students.city,
+        state: students.state,
+        pinCode: students.pinCode,
         dateOfBirth: students.dateOfBirth,
         admissionNumber: students.admissionNumber,
         notes: students.notes,
         photoConsent: students.photoConsent,
         photoConsentAt: students.photoConsentAt,
+        isSampleRecord: students.isSampleRecord,
+        contactVerified: students.contactVerified,
         isDemo: students.isDemo,
         isActive: students.isActive,
         createdAt: students.createdAt,
@@ -74,9 +138,7 @@ router.get('/', async (req: AuthRequest, res) => {
       .from(students)
       .innerJoin(classes, eq(students.classId, classes.id))
       .innerJoin(divisions, eq(students.divisionId, divisions.id))
-      .where(
-        and(eq(students.organizationId, authUser.organizationId), eq(students.isActive, true))
-      );
+      .where(whereClause);
 
     if (authUser.role === 'teacher') {
       const scope = await getTeacherAssignedScope(authUser.teacherId);
@@ -97,28 +159,39 @@ router.get('/', async (req: AuthRequest, res) => {
           r.fullName.toLowerCase().includes(search) ||
           r.rollNumber.toLowerCase().includes(search) ||
           r.studentCode.toLowerCase().includes(search) ||
-          (r.email || '').toLowerCase().includes(search)
+          (r.admissionNumber || '').toLowerCase().includes(search) ||
+          (r.email || '').toLowerCase().includes(search) ||
+          (r.guardianName || '').toLowerCase().includes(search) ||
+          (r.fatherName || '').toLowerCase().includes(search) ||
+          (r.motherName || '').toLowerCase().includes(search) ||
+          (r.guardianContact || '').toLowerCase().includes(search) ||
+          (r.whatsappNumber || '').toLowerCase().includes(search)
       );
     }
 
     if (sortBy === 'name') {
       rows.sort((a, b) => a.fullName.localeCompare(b.fullName));
     } else {
-      rows.sort((a, b) =>
-        a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true })
-      );
+      rows.sort((a, b) => {
+        const clsCmp = a.className.localeCompare(b.className, undefined, { numeric: true });
+        if (clsCmp !== 0) return clsCmp;
+        return a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true });
+      });
     }
 
     const studentIds = rows.map((r) => r.id);
-    const photoSet = new Set<number>();
+    const photoMap = new Map<number, string>();
     const activePassMap = new Map<number, { id: number; status: string; issuedAt: Date }>();
 
     if (studentIds.length > 0) {
       const photos = await db
-        .select({ studentId: studentPhotos.studentId })
+        .select({
+          studentId: studentPhotos.studentId,
+          imageData: studentPhotos.imageData,
+        })
         .from(studentPhotos)
         .where(inArray(studentPhotos.studentId, studentIds));
-      for (const p of photos) photoSet.add(p.studentId);
+      for (const p of photos) photoMap.set(p.studentId, p.imageData);
 
       const passes = await db
         .select({
@@ -139,7 +212,8 @@ router.get('/', async (req: AuthRequest, res) => {
 
     const enriched = rows.map((r) => ({
       ...r,
-      hasPhoto: photoSet.has(r.id),
+      hasPhoto: photoMap.has(r.id),
+      photoPreview: photoMap.get(r.id) || null,
       qrPassStatus: activePassMap.get(r.id)?.status || 'none',
     }));
 
@@ -170,15 +244,29 @@ router.get('/:id', async (req: AuthRequest, res) => {
         divisionName: divisions.name,
         email: students.email,
         phone: students.phone,
+        fatherName: students.fatherName,
+        motherName: students.motherName,
         guardianName: students.guardianName,
         guardianContact: students.guardianContact,
+        alternateMobile: students.alternateMobile,
+        whatsappNumber: students.whatsappNumber,
+        emergencyContact: students.emergencyContact,
+        gender: students.gender,
+        bloodGroup: students.bloodGroup,
+        admissionDate: students.admissionDate,
         address: students.address,
+        city: students.city,
+        state: students.state,
+        pinCode: students.pinCode,
         dateOfBirth: students.dateOfBirth,
         admissionNumber: students.admissionNumber,
         notes: students.notes,
         photoConsent: students.photoConsent,
         photoConsentAt: students.photoConsentAt,
+        isSampleRecord: students.isSampleRecord,
+        contactVerified: students.contactVerified,
         isDemo: students.isDemo,
+        isActive: students.isActive,
         createdAt: students.createdAt,
       })
       .from(students)
@@ -346,12 +434,24 @@ router.post('/', requireRole('admin'), sensitiveMutationLimiter, async (req: Aut
       consentBy,
       email,
       phone,
+      fatherName,
+      motherName,
       guardianName,
       guardianContact,
+      alternateMobile,
+      whatsappNumber,
+      emergencyContact,
+      gender,
+      bloodGroup,
+      admissionDate,
       address,
+      city,
+      state,
+      pinCode,
       dateOfBirth,
       admissionNumber,
       notes,
+      isActive,
     } = req.body || {};
 
     const cleanFullName = parseRequiredText(fullName, 'Student full name', 120);
@@ -391,7 +491,46 @@ router.post('/', requireRole('admin'), sensitiveMutationLimiter, async (req: Aut
     }
 
     const cleanEmail = parseEmail(email, false);
-    const cleanGuardianName = sanitizeText(guardianName, 120);
+    const cleanFatherName = sanitizeText(fatherName, 120);
+    const cleanMotherName = sanitizeText(motherName, 120);
+    const cleanGuardianName = sanitizeText(guardianName, 120) || cleanFatherName || cleanMotherName;
+    const rawGuardianContact = sanitizeText(guardianContact, 40);
+    const parentPhoneCheck = normalizeParentPhoneNumber(rawGuardianContact);
+    if (!parentPhoneCheck.valid) {
+      throw new ValidationError(
+        rawGuardianContact
+          ? parentPhoneCheck.reason || 'Invalid parent/guardian mobile number'
+          : 'Parent / Guardian mobile number is required for each student'
+      );
+    }
+
+    const cleanAlternateMobile = normalizeOptionalPhone(alternateMobile, 'Alternate mobile number');
+    const cleanWhatsapp = normalizeOptionalPhone(whatsappNumber, 'WhatsApp number') || parentPhoneCheck.e164;
+    const cleanEmergency = normalizeOptionalPhone(emergencyContact, 'Emergency contact number');
+    const cleanGender = parseOptionalGender(gender);
+    const cleanBloodGroup = sanitizeText(bloodGroup, 10).toUpperCase();
+    const cleanDob = parseOptionalIsoDateField(dateOfBirth, 'Date of Birth');
+    const cleanAdmDate = parseOptionalIsoDateField(admissionDate, 'Admission Date');
+    const cleanAdmNo = sanitizeText(admissionNumber, 60);
+
+    if (cleanAdmNo) {
+      const [dupAdm] = await db
+        .select({ id: students.id })
+        .from(students)
+        .where(
+          and(
+            eq(students.organizationId, authUser.organizationId),
+            eq(students.admissionNumber, cleanAdmNo)
+          )
+        )
+        .limit(1);
+      if (dupAdm) {
+        return res.status(409).json({
+          error: `Admission Number "${cleanAdmNo}" is already assigned to another student.`,
+        });
+      }
+    }
+
     const cleanConsentBy = sanitizeText(consentBy, 120) || cleanGuardianName || cleanFullName;
 
     const [org] = await db
@@ -412,15 +551,29 @@ router.post('/', requireRole('admin'), sensitiveMutationLimiter, async (req: Aut
         divisionId: parsedDivisionId,
         email: cleanEmail,
         phone: sanitizeText(phone, 40),
+        fatherName: cleanFatherName,
+        motherName: cleanMotherName,
         guardianName: cleanGuardianName,
-        guardianContact: sanitizeText(guardianContact, 80),
+        guardianContact: parentPhoneCheck.e164,
+        alternateMobile: cleanAlternateMobile,
+        whatsappNumber: cleanWhatsapp,
+        emergencyContact: cleanEmergency,
+        gender: cleanGender,
+        bloodGroup: cleanBloodGroup,
+        admissionDate: cleanAdmDate,
         address: sanitizeText(address, 300),
-        dateOfBirth: sanitizeText(dateOfBirth, 20),
-        admissionNumber: sanitizeText(admissionNumber, 60),
+        city: sanitizeText(city, 80),
+        state: sanitizeText(state, 80),
+        pinCode: sanitizeText(pinCode, 16),
+        dateOfBirth: cleanDob,
+        admissionNumber: cleanAdmNo || `ADM-${new Date().getFullYear()}-${studentCode.slice(-6)}`,
         notes: sanitizeText(notes, 500),
         photoConsent: true,
         photoConsentAt: new Date(),
+        isSampleRecord: false,
+        contactVerified: true,
         isDemo: false,
+        isActive: isActive === undefined ? true : Boolean(isActive),
       })
       .returning();
 
@@ -518,6 +671,64 @@ router.patch('/:id', requireRole('admin'), sensitiveMutationLimiter, async (req:
       }
     }
 
+    const nextAdmNo =
+      body.admissionNumber !== undefined
+        ? sanitizeText(body.admissionNumber, 60)
+        : existing.admissionNumber;
+    if (nextAdmNo && nextAdmNo !== existing.admissionNumber) {
+      const [dupAdm] = await db
+        .select({ id: students.id })
+        .from(students)
+        .where(
+          and(
+            eq(students.organizationId, authUser.organizationId),
+            eq(students.admissionNumber, nextAdmNo)
+          )
+        )
+        .limit(1);
+      if (dupAdm && dupAdm.id !== existing.id) {
+        return res.status(409).json({
+          error: `Admission Number "${nextAdmNo}" is already assigned to another student.`,
+        });
+      }
+    }
+
+    let nextGuardianContact = existing.guardianContact;
+    let contactChanged = false;
+    if (body.guardianContact !== undefined) {
+      const raw = sanitizeText(body.guardianContact, 40);
+      if (!raw) {
+        if (existing.guardianContact) {
+          throw new ValidationError(
+            'Parent / Guardian mobile number cannot be cleared once assigned'
+          );
+        }
+        nextGuardianContact = '';
+      } else {
+        const phoneCheck = normalizeParentPhoneNumber(raw);
+        if (!phoneCheck.valid) {
+          throw new ValidationError(
+            phoneCheck.reason || 'Invalid parent/guardian mobile number'
+          );
+        }
+        nextGuardianContact = phoneCheck.e164;
+        if (nextGuardianContact !== existing.guardianContact) {
+          contactChanged = true;
+        }
+      }
+    }
+
+    const explicitVerify =
+      body.contactVerified !== undefined ? Boolean(body.contactVerified) : undefined;
+    const nextContactVerified =
+      contactChanged || explicitVerify === true
+        ? true
+        : explicitVerify === false
+          ? false
+          : existing.contactVerified;
+    const nextIsSampleRecord =
+      contactChanged || explicitVerify === true ? false : existing.isSampleRecord;
+
     const [updated] = await db
       .update(students)
       .set({
@@ -531,20 +742,56 @@ router.patch('/:id', requireRole('admin'), sensitiveMutationLimiter, async (req:
         divisionId: nextDivisionId,
         ...(body.email !== undefined ? { email: parseEmail(body.email, false) } : {}),
         ...(body.phone !== undefined ? { phone: sanitizeText(body.phone, 40) } : {}),
+        ...(body.fatherName !== undefined
+          ? { fatherName: sanitizeText(body.fatherName, 120) }
+          : {}),
+        ...(body.motherName !== undefined
+          ? { motherName: sanitizeText(body.motherName, 120) }
+          : {}),
         ...(body.guardianName !== undefined
           ? { guardianName: sanitizeText(body.guardianName, 120) }
           : {}),
-        ...(body.guardianContact !== undefined
-          ? { guardianContact: sanitizeText(body.guardianContact, 80) }
+        guardianContact: nextGuardianContact,
+        ...(body.alternateMobile !== undefined
+          ? {
+              alternateMobile: normalizeOptionalPhone(
+                body.alternateMobile,
+                'Alternate mobile number'
+              ),
+            }
+          : {}),
+        ...(body.whatsappNumber !== undefined
+          ? { whatsappNumber: normalizeOptionalPhone(body.whatsappNumber, 'WhatsApp number') }
+          : {}),
+        ...(body.emergencyContact !== undefined
+          ? {
+              emergencyContact: normalizeOptionalPhone(
+                body.emergencyContact,
+                'Emergency contact number'
+              ),
+            }
+          : {}),
+        ...(body.gender !== undefined ? { gender: parseOptionalGender(body.gender) } : {}),
+        ...(body.bloodGroup !== undefined
+          ? { bloodGroup: sanitizeText(body.bloodGroup, 10).toUpperCase() }
+          : {}),
+        ...(body.admissionDate !== undefined
+          ? {
+              admissionDate: parseOptionalIsoDateField(body.admissionDate, 'Admission Date'),
+            }
           : {}),
         ...(body.address !== undefined ? { address: sanitizeText(body.address, 300) } : {}),
+        ...(body.city !== undefined ? { city: sanitizeText(body.city, 80) } : {}),
+        ...(body.state !== undefined ? { state: sanitizeText(body.state, 80) } : {}),
+        ...(body.pinCode !== undefined ? { pinCode: sanitizeText(body.pinCode, 16) } : {}),
         ...(body.dateOfBirth !== undefined
-          ? { dateOfBirth: sanitizeText(body.dateOfBirth, 20) }
+          ? { dateOfBirth: parseOptionalIsoDateField(body.dateOfBirth, 'Date of Birth') }
           : {}),
-        ...(body.admissionNumber !== undefined
-          ? { admissionNumber: sanitizeText(body.admissionNumber, 60) }
-          : {}),
+        ...(body.admissionNumber !== undefined ? { admissionNumber: nextAdmNo } : {}),
         ...(body.notes !== undefined ? { notes: sanitizeText(body.notes, 500) } : {}),
+        ...(body.isActive !== undefined ? { isActive: Boolean(body.isActive) } : {}),
+        contactVerified: nextContactVerified,
+        isSampleRecord: nextIsSampleRecord,
         updatedAt: new Date(),
       })
       .where(and(eq(students.id, studentId), eq(students.organizationId, authUser.organizationId)))
@@ -969,21 +1216,62 @@ router.post('/import-csv', requireRole('admin'), sensitiveMutationLimiter, async
         }
       }
 
+      let normalizedParentPhone = '';
+      const rawRowParentPhone = sanitizeText(r.guardianContact, 40);
+      if (rawRowParentPhone) {
+        const phoneCheck = normalizeParentPhoneNumber(rawRowParentPhone);
+        if (!phoneCheck.valid) {
+          errors.push(`Row ${i + 1}: Invalid parent mobile number for ${fullName}`);
+          continue;
+        }
+        normalizedParentPhone = phoneCheck.e164;
+      }
+
+      const safeOptPhone = (val: unknown) => {
+        const raw = sanitizeText(val, 40);
+        if (!raw) return '';
+        const chk = normalizeParentPhoneNumber(raw);
+        return chk.valid ? chk.e164 : '';
+      };
+
+      const rowStudentCode = generateCode('STU');
       const [created] = await db
         .insert(students)
         .values({
           organizationId: authUser.organizationId,
-          studentCode: generateCode('STU'),
+          studentCode: rowStudentCode,
           fullName,
           rollNumber,
           classId: targetClassId,
           divisionId: targetDivId,
           email: cleanRowEmail,
           phone: sanitizeText(r.phone, 40),
-          guardianName: sanitizeText(r.guardianName, 120),
-          guardianContact: sanitizeText(r.guardianContact, 80),
+          fatherName: sanitizeText(r.fatherName, 120),
+          motherName: sanitizeText(r.motherName, 120),
+          guardianName:
+            sanitizeText(r.guardianName, 120) ||
+            sanitizeText(r.fatherName, 120) ||
+            sanitizeText(r.motherName, 120),
+          guardianContact: normalizedParentPhone,
+          alternateMobile: safeOptPhone(r.alternateMobile),
+          whatsappNumber: safeOptPhone(r.whatsappNumber) || normalizedParentPhone,
+          emergencyContact: safeOptPhone(r.emergencyContact),
+          gender: sanitizeText(r.gender, 20),
+          bloodGroup: sanitizeText(r.bloodGroup, 10).toUpperCase(),
+          admissionDate: sanitizeText(r.admissionDate, 20),
+          address: sanitizeText(r.address, 300),
+          city: sanitizeText(r.city, 80),
+          state: sanitizeText(r.state, 80),
+          pinCode: sanitizeText(r.pinCode, 16),
+          dateOfBirth: sanitizeText(r.dateOfBirth, 20),
+          admissionNumber:
+            sanitizeText(r.admissionNumber, 60) ||
+            `ADM-${new Date().getFullYear()}-${rowStudentCode.slice(-6)}`,
           photoConsent: false,
+          isSampleRecord: false,
+          contactVerified: true,
           isDemo: false,
+          isActive: String(r.status || 'active').toLowerCase() !== 'inactive',
         })
         .returning();
 

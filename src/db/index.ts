@@ -166,14 +166,27 @@ function initializeSchema(sqlite: Database.Database) {
       division_id INTEGER NOT NULL REFERENCES divisions(id) ON DELETE CASCADE,
       email TEXT DEFAULT '',
       phone TEXT DEFAULT '',
+      father_name TEXT DEFAULT '',
+      mother_name TEXT DEFAULT '',
       guardian_name TEXT DEFAULT '',
       guardian_contact TEXT DEFAULT '',
+      alternate_mobile TEXT DEFAULT '',
+      whatsapp_number TEXT DEFAULT '',
+      emergency_contact TEXT DEFAULT '',
+      gender TEXT DEFAULT '',
+      blood_group TEXT DEFAULT '',
+      admission_date TEXT DEFAULT '',
       address TEXT DEFAULT '',
+      city TEXT DEFAULT '',
+      state TEXT DEFAULT '',
+      pin_code TEXT DEFAULT '',
       date_of_birth TEXT DEFAULT '',
       admission_number TEXT DEFAULT '',
       notes TEXT DEFAULT '',
       photo_consent INTEGER NOT NULL DEFAULT 0,
       photo_consent_at INTEGER,
+      is_sample_record INTEGER NOT NULL DEFAULT 0,
+      contact_verified INTEGER NOT NULL DEFAULT 1,
       is_demo INTEGER NOT NULL DEFAULT 0,
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -185,6 +198,8 @@ function initializeSchema(sqlite: Database.Database) {
       ON students (class_id, division_id, roll_number);
     CREATE INDEX IF NOT EXISTS students_org_class_idx
       ON students (organization_id, class_id);
+    CREATE INDEX IF NOT EXISTS students_admission_idx
+      ON students (organization_id, admission_number);
 
     CREATE TABLE IF NOT EXISTS student_photos (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -410,16 +425,14 @@ function initializeSchema(sqlite: Database.Database) {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       organization_id INTEGER NOT NULL UNIQUE REFERENCES organizations(id) ON DELETE CASCADE,
       enabled INTEGER NOT NULL DEFAULT 0,
-      demo_mode INTEGER NOT NULL DEFAULT 0,
-      demo_sender_number TEXT NOT NULL DEFAULT '+919810000000',
       gateway_provider TEXT NOT NULL DEFAULT 'msg91',
       sender_id TEXT NOT NULL DEFAULT 'DTPILT',
       country_code TEXT NOT NULL DEFAULT '+91',
       dlt_entity_id TEXT DEFAULT '',
       dlt_check_in_template_id TEXT DEFAULT '',
       dlt_check_out_template_id TEXT DEFAULT '',
-      check_in_message_template TEXT NOT NULL DEFAULT 'Dear Parent, {{studentName}} checked in at school on {{date}} at {{time}}. - {{senderId}}',
-      check_out_message_template TEXT NOT NULL DEFAULT 'Dear Parent, {{studentName}} checked out from school on {{date}} at {{time}}. - {{senderId}}',
+      check_in_message_template TEXT NOT NULL DEFAULT 'Dear Parent, Your child {{student_name}} has successfully checked in at {{time}}. Thank you.',
+      check_out_message_template TEXT NOT NULL DEFAULT 'Dear Parent, Your child {{student_name}} has successfully checked out at {{time}}. Thank you.',
       updated_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
       updated_at INTEGER NOT NULL DEFAULT (unixepoch())
     );
@@ -483,14 +496,56 @@ function initializeSchema(sqlite: Database.Database) {
   const smsSettingsCols = sqlite
     .prepare('PRAGMA table_info(sms_settings)')
     .all() as Array<{ name: string }>;
-  if (!smsSettingsCols.some((c) => c.name === 'demo_mode')) {
-    sqlite.exec('ALTER TABLE sms_settings ADD COLUMN demo_mode INTEGER NOT NULL DEFAULT 0;');
+  if (smsSettingsCols.some((c) => c.name === 'demo_mode')) {
+    sqlite.exec('ALTER TABLE sms_settings DROP COLUMN demo_mode;');
   }
-  if (!smsSettingsCols.some((c) => c.name === 'demo_sender_number')) {
-    sqlite.exec(
-      "ALTER TABLE sms_settings ADD COLUMN demo_sender_number TEXT NOT NULL DEFAULT '+919810000000';"
+  if (smsSettingsCols.some((c) => c.name === 'demo_sender_number')) {
+    sqlite.exec('ALTER TABLE sms_settings DROP COLUMN demo_sender_number;');
+  }
+
+  const studentCols = sqlite
+    .prepare('PRAGMA table_info(students)')
+    .all() as Array<{ name: string }>;
+  const addStudentColIfMissing = (colName: string, ddl: string) => {
+    if (!studentCols.some((c) => c.name === colName)) {
+      sqlite.exec(`ALTER TABLE students ADD COLUMN ${ddl};`);
+    }
+  };
+  addStudentColIfMissing('father_name', "father_name TEXT DEFAULT ''");
+  addStudentColIfMissing('mother_name', "mother_name TEXT DEFAULT ''");
+  addStudentColIfMissing('alternate_mobile', "alternate_mobile TEXT DEFAULT ''");
+  addStudentColIfMissing('whatsapp_number', "whatsapp_number TEXT DEFAULT ''");
+  addStudentColIfMissing('emergency_contact', "emergency_contact TEXT DEFAULT ''");
+  addStudentColIfMissing('gender', "gender TEXT DEFAULT ''");
+  addStudentColIfMissing('blood_group', "blood_group TEXT DEFAULT ''");
+  addStudentColIfMissing('admission_date', "admission_date TEXT DEFAULT ''");
+  addStudentColIfMissing('city', "city TEXT DEFAULT ''");
+  addStudentColIfMissing('state', "state TEXT DEFAULT ''");
+  addStudentColIfMissing('pin_code', "pin_code TEXT DEFAULT ''");
+  addStudentColIfMissing('is_sample_record', 'is_sample_record INTEGER NOT NULL DEFAULT 0');
+  addStudentColIfMissing('contact_verified', 'contact_verified INTEGER NOT NULL DEFAULT 1');
+  sqlite.exec(
+    'CREATE INDEX IF NOT EXISTS students_admission_idx ON students (organization_id, admission_number);'
+  );
+
+  sqlite.exec(`
+    DELETE FROM sms_notifications
+    WHERE status = 'demo_only' OR gateway_provider = 'demo_airtel';
+
+    UPDATE sms_settings
+    SET check_in_message_template = 'Dear Parent, Your child {{student_name}} has successfully checked in at {{time}}. Thank you.'
+    WHERE check_in_message_template IN (
+      'Dear Parent, {{studentName}} checked in at school on {{date}} at {{time}}. - {{senderId}}',
+      'Dear Parent, your student {{studentName}} has reached class on {{date}} at {{time}}. - {{senderId}}'
     );
-  }
+
+    UPDATE sms_settings
+    SET check_out_message_template = 'Dear Parent, Your child {{student_name}} has successfully checked out at {{time}}. Thank you.'
+    WHERE check_out_message_template IN (
+      'Dear Parent, {{studentName}} checked out from school on {{date}} at {{time}}. - {{senderId}}',
+      'Dear Parent, your student {{studentName}} is out from class on {{date}} at {{time}}. - {{senderId}}'
+    );
+  `);
 
   global._sqliteInitialized = true;
 }

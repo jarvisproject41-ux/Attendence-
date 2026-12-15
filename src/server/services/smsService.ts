@@ -1,24 +1,22 @@
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
-  activityLogs,
   smsNotifications,
   smsSettings,
   students,
 } from '../../db/schema.ts';
 import { createNotification, logActivity } from '../helpers.ts';
-import { sanitizeText, ValidationError } from '../security/validation.ts';
+import { sanitizeMultilineText, sanitizeText, ValidationError } from '../security/validation.ts';
 
 export type SmsGatewayProvider = 'msg91' | 'fast2sms' | 'twilio' | 'custom_dlt_webhook';
-export type SmsNotificationProvider = SmsGatewayProvider | 'demo_airtel';
+export type SmsNotificationProvider = SmsGatewayProvider;
 export type SmsEventType = 'check_in' | 'check_out';
-export type SmsDeliveryStatus = 'pending' | 'sent' | 'delivered' | 'failed' | 'demo_only';
+export type SmsDeliveryStatus = 'pending' | 'sent' | 'delivered' | 'failed';
 
-export const DEFAULT_DEMO_AIRTEL_NUMBER = '+919810000000';
 export const DEFAULT_CHECK_IN_TEMPLATE =
-  'Dear Parent, {{studentName}} checked in at school on {{date}} at {{time}}. - {{senderId}}';
+  'Dear Parent, Your child {{student_name}} has successfully checked in at {{time}}. Thank you.';
 export const DEFAULT_CHECK_OUT_TEMPLATE =
-  'Dear Parent, {{studentName}} checked out from school on {{date}} at {{time}}. - {{senderId}}';
+  'Dear Parent, Your child {{student_name}} has successfully checked out at {{time}}. Thank you.';
 
 export interface SmsProviderEnvStatus {
   msg91: boolean;
@@ -112,6 +110,26 @@ export function normalizeParentPhoneNumber(
   };
 }
 
+export function maskParentPhoneNumber(rawPhone: string | null | undefined): string {
+  const trimmed = String(rawPhone || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 4) return '****';
+  const last4 = trimmed.slice(-4);
+  if (/^\+91\d{10}$/.test(trimmed)) {
+    return `+91 ******${last4}`;
+  }
+  if (trimmed.startsWith('+') && trimmed.length > 7) {
+    // Preserve country prefix and mask middle digits
+    const ccMatch = /^\+(\d{1,2})/.exec(trimmed);
+    if (ccMatch) {
+      const cc = `+${ccMatch[1]}`;
+      const restLen = Math.max(2, trimmed.length - cc.length - 4);
+      return `${cc} ${'*'.repeat(restLen)}${last4}`;
+    }
+  }
+  return `${'*'.repeat(Math.max(4, trimmed.length - 4))}${last4}`;
+}
+
 export function validateSenderIdentity(
   rawSender: unknown,
   provider: SmsGatewayProvider
@@ -140,23 +158,6 @@ export function validateSenderIdentity(
   );
 }
 
-export function validateDemoAirtelNumber(
-  rawValue: unknown,
-  defaultCountryCode = '+91'
-): string {
-  const cleaned = sanitizeText(rawValue, 25);
-  if (!cleaned) {
-    throw new ValidationError('Demo Airtel sender number is required');
-  }
-  const normalized = normalizeParentPhoneNumber(cleaned, defaultCountryCode);
-  if (!normalized.valid) {
-    throw new ValidationError(
-      'Demo Airtel sender number must be a valid 10-digit Indian mobile or E.164 number (e.g. +919810000000).'
-    );
-  }
-  return normalized.e164;
-}
-
 export function validateDltId(value: unknown, fieldName: string, required = false): string {
   const cleaned = sanitizeText(value, 40);
   if (!cleaned) {
@@ -170,18 +171,9 @@ export function validateDltId(value: unknown, fieldName: string, required = fals
 }
 
 export function validateSmsTemplate(value: unknown, fieldName: string): string {
-  const cleaned = sanitizeText(value, 480);
-  if (!cleaned) {
+  const cleaned = sanitizeMultilineText(value, 1000);
+  if (!cleaned.trim()) {
     throw new ValidationError(`${fieldName} cannot be empty`);
-  }
-  if (
-    !cleaned.includes('{{studentName}}') ||
-    !cleaned.includes('{{date}}') ||
-    !cleaned.includes('{{time}}')
-  ) {
-    throw new ValidationError(
-      `${fieldName} must include {{studentName}}, {{date}}, and {{time}} placeholders`
-    );
   }
   return cleaned;
 }
@@ -221,12 +213,12 @@ export function renderSmsMessage(params: {
     params.countryCode
   );
   return params.template
+    .replaceAll('{{student_name}}', params.studentName)
     .replaceAll('{{studentName}}', params.studentName)
+    .replaceAll('{{time}}', formattedTime)
     .replaceAll('{{rollNumber}}', params.rollNumber)
     .replaceAll('{{date}}', formattedDate)
-    .replaceAll('{{time}}', formattedTime)
-    .replaceAll('{{senderId}}', params.senderId)
-    .trim();
+    .replaceAll('{{senderId}}', params.senderId);
 }
 
 export async function getOrCreateSmsSettings(organizationId: number) {
@@ -241,9 +233,7 @@ export async function getOrCreateSmsSettings(organizationId: number) {
     .insert(smsSettings)
     .values({
       organizationId,
-      enabled: false,
-      demoMode: false,
-      demoSenderNumber: DEFAULT_DEMO_AIRTEL_NUMBER,
+      enabled: true,
       gatewayProvider: 'msg91',
       senderId: 'DTPILT',
       countryCode: '+91',
@@ -303,7 +293,7 @@ async function dispatchSmsViaGateway(params: {
   } = params;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
+  const timer = setTimeout(() => controller.abort(), 10000);
 
   try {
     if (provider === 'msg91') {
@@ -345,9 +335,10 @@ async function dispatchSmsViaGateway(params: {
           recipients: [
             {
               mobiles,
+              student_name: studentName,
               studentName,
-              date: attendanceDate,
               time: formattedTime,
+              date: attendanceDate,
               senderId: senderIdentity,
               message: messageBody,
             },
@@ -417,7 +408,7 @@ async function dispatchSmsViaGateway(params: {
           route: 'dlt',
           sender_id: senderIdentity,
           message: dltTemplateId,
-          variables_values: `${studentName}|${attendanceDate}|${formattedTime}`,
+          variables_values: `${studentName}|${formattedTime}`,
           flash: 0,
           numbers: recipientIndian10,
           ...(dltEntityId ? { entity_id: dltEntityId } : {}),
@@ -548,13 +539,16 @@ async function dispatchSmsViaGateway(params: {
       };
     }
 
-    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+    if (
+      (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') ||
+      parsedUrl.hostname === '169.254.169.254'
+    ) {
       return {
         ok: false,
         status: 'failed',
         providerMessageId: '',
         providerResponse: '',
-        errorMessage: 'SMS_GATEWAY_URL must use http or https protocol.',
+        errorMessage: 'SMS_GATEWAY_URL must use a valid external http or https endpoint.',
       };
     }
 
@@ -646,10 +640,49 @@ export interface TriggerAttendanceSmsInput {
   actorUserName: string;
 }
 
+export interface SmsDispatchOutcome {
+  triggered: boolean;
+  duplicatePrevented?: boolean;
+  disabled?: boolean;
+  unverifiedSampleContact?: boolean;
+  status?: SmsDeliveryStatus;
+  recipientPhone?: string;
+  senderIdentity?: string;
+  messageBody?: string;
+  errorMessage?: string;
+  gatewayProvider?: string;
+}
+
+export function buildSmsOutcome(
+  dispatch: {
+    triggered: boolean;
+    duplicatePrevented?: boolean;
+    disabled?: boolean;
+    unverifiedSampleContact?: boolean;
+    notification?: typeof smsNotifications.$inferSelect;
+  } | null
+): SmsDispatchOutcome | null {
+  if (!dispatch) return null;
+  const n = dispatch.notification;
+  return {
+    triggered: dispatch.triggered,
+    duplicatePrevented: dispatch.duplicatePrevented,
+    disabled: dispatch.disabled,
+    unverifiedSampleContact: dispatch.unverifiedSampleContact,
+    status: n ? (n.status as SmsDeliveryStatus) : undefined,
+    recipientPhone: n?.recipientPhone ? maskParentPhoneNumber(n.recipientPhone) : undefined,
+    senderIdentity: n?.senderIdentity || undefined,
+    messageBody: n?.messageBody || undefined,
+    errorMessage: n?.errorMessage || undefined,
+    gatewayProvider: n?.gatewayProvider || undefined,
+  };
+}
+
 export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInput): Promise<{
   triggered: boolean;
   duplicatePrevented?: boolean;
   disabled?: boolean;
+  unverifiedSampleContact?: boolean;
   notification?: typeof smsNotifications.$inferSelect;
 }> {
   const settings = await getOrCreateSmsSettings(input.organizationId);
@@ -657,7 +690,7 @@ export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInpu
     return { triggered: false, disabled: true };
   }
 
-  // Strictly fetch the student's registered parent/guardian mobile number (NEVER students.phone)
+  // Strictly fetch this specific student's registered parent/guardian mobile number by unique student ID
   const [stu] = await db
     .select({
       id: students.id,
@@ -665,6 +698,8 @@ export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInpu
       rollNumber: students.rollNumber,
       guardianName: students.guardianName,
       guardianContact: students.guardianContact,
+      isSampleRecord: students.isSampleRecord,
+      contactVerified: students.contactVerified,
     })
     .from(students)
     .where(
@@ -676,24 +711,24 @@ export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInpu
     return { triggered: false };
   }
 
-  const isDemoMode = Boolean(settings.demoMode);
+  // Safety guard: never dispatch live SMS to sample/placeholder contacts until an admin verifies them
+  if (!stu.contactVerified || stu.isSampleRecord) {
+    return { triggered: false, unverifiedSampleContact: true };
+  }
+
   const provider = (settings.gatewayProvider || 'msg91') as SmsGatewayProvider;
-  const senderIdentity = isDemoMode
-    ? settings.demoSenderNumber || DEFAULT_DEMO_AIRTEL_NUMBER
-    : provider === 'twilio' && process.env.TWILIO_FROM_NUMBER?.trim()
+  const senderIdentity =
+    provider === 'twilio' && process.env.TWILIO_FROM_NUMBER?.trim()
       ? process.env.TWILIO_FROM_NUMBER.trim()
       : settings.senderId;
-
-  const notificationProvider: SmsNotificationProvider = isDemoMode ? 'demo_airtel' : provider;
 
   const template =
     input.eventType === 'check_in'
       ? settings.checkInMessageTemplate || DEFAULT_CHECK_IN_TEMPLATE
       : settings.checkOutMessageTemplate || DEFAULT_CHECK_OUT_TEMPLATE;
 
-  const dltTemplateId = isDemoMode
-    ? ''
-    : input.eventType === 'check_in'
+  const dltTemplateId =
+    input.eventType === 'check_in'
       ? settings.dltCheckInTemplateId || ''
       : settings.dltCheckOutTemplateId || '';
 
@@ -727,7 +762,7 @@ export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInpu
       recipientPhone: phoneCheck.valid ? phoneCheck.e164 : sanitizeText(stu.guardianContact, 40),
       senderIdentity,
       messageBody,
-      gatewayProvider: notificationProvider,
+      gatewayProvider: provider,
       dltTemplateId,
       status: 'pending',
       attemptCount: 1,
@@ -747,7 +782,7 @@ export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInpu
       .update(smsNotifications)
       .set({
         status: 'failed',
-        errorMessage: `${phoneCheck.reason} Parent notifications never fall back to the student's login phone.`,
+        errorMessage: `${phoneCheck.reason} Update the student record with a valid parent/guardian mobile number.`,
         updatedAt: new Date(),
       })
       .where(eq(smsNotifications.id, pendingRow.id))
@@ -761,46 +796,11 @@ export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInpu
       entityType: 'sms_notification',
       entityId: failedRow.id,
       referenceText: `${stu.fullName} · Missing/invalid parent mobile`,
-      verificationMethod: isDemoMode ? 'DEMO AIRTEL' : provider.toUpperCase(),
+      verificationMethod: provider.toUpperCase(),
       result: 'Failed',
     });
 
     return { triggered: true, notification: failedRow };
-  }
-
-  if (isDemoMode) {
-    const now = new Date();
-    const demoRefId = `DEMO-${pendingRow.id}-${now.getTime().toString(36).toUpperCase()}`;
-    const [demoRow] = await db
-      .update(smsNotifications)
-      .set({
-        status: 'demo_only',
-        providerMessageId: demoRefId,
-        providerResponse: 'DEMO ONLY — Simulated locally via Demo Airtel number (not sent to carrier)',
-        errorMessage: '',
-        sentAt: null,
-        deliveredAt: null,
-        updatedAt: now,
-      })
-      .where(eq(smsNotifications.id, pendingRow.id))
-      .returning();
-
-    await logActivity({
-      organizationId: input.organizationId,
-      userId: input.actorUserId,
-      userName: input.actorUserName,
-      action:
-        input.eventType === 'check_in'
-          ? 'Check-in SMS simulated (DEMO ONLY)'
-          : 'Check-out SMS simulated (DEMO ONLY)',
-      entityType: 'sms_notification',
-      entityId: demoRow.id,
-      referenceText: `${stu.fullName} → ${phoneCheck.e164} (Demo Airtel ${senderIdentity})`,
-      verificationMethod: 'DEMO AIRTEL',
-      result: 'DEMO ONLY',
-    });
-
-    return { triggered: true, notification: demoRow };
   }
 
   const { formattedTime } = formatSmsDateTime(
@@ -853,7 +853,7 @@ export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInpu
           : 'Check-out SMS failed',
     entityType: 'sms_notification',
     entityId: finalRow.id,
-    referenceText: `${stu.fullName} → ${phoneCheck.e164} (From ${senderIdentity})`,
+    referenceText: `${stu.fullName} → ${maskParentPhoneNumber(phoneCheck.e164)} (From ${senderIdentity})`,
     verificationMethod: provider.toUpperCase(),
     result: result.ok ? 'Success' : 'Failed',
   });
@@ -864,7 +864,7 @@ export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInpu
       userId: null,
       type: 'sms_failed',
       title: `Parent ${input.eventType === 'check_in' ? 'Check-in' : 'Check-out'} SMS Failed`,
-      message: `Could not send SMS for ${stu.fullName} (${phoneCheck.e164}): ${result.errorMessage}`,
+      message: `Could not send SMS for ${stu.fullName} (${maskParentPhoneNumber(phoneCheck.e164)}): ${result.errorMessage}`,
     });
   }
 
@@ -927,6 +927,8 @@ export async function retryFailedSmsNotification(params: {
       fullName: students.fullName,
       rollNumber: students.rollNumber,
       guardianContact: students.guardianContact,
+      isSampleRecord: students.isSampleRecord,
+      contactVerified: students.contactVerified,
     })
     .from(students)
     .where(
@@ -947,27 +949,33 @@ export async function retryFailedSmsNotification(params: {
     return failedRow;
   }
 
-  const isDemoMode = Boolean(settings.demoMode);
-  const fallbackProvider =
-    existing.gatewayProvider && existing.gatewayProvider !== 'demo_airtel'
-      ? existing.gatewayProvider
-      : 'msg91';
-  const provider = (settings.gatewayProvider || fallbackProvider) as SmsGatewayProvider;
-  const senderIdentity = isDemoMode
-    ? settings.demoSenderNumber || DEFAULT_DEMO_AIRTEL_NUMBER
-    : provider === 'twilio' && process.env.TWILIO_FROM_NUMBER?.trim()
+  if (!stu.contactVerified || stu.isSampleRecord) {
+    const [failedRow] = await db
+      .update(smsNotifications)
+      .set({
+        status: 'failed',
+        errorMessage:
+          'Automatic SMS is paused until this student’s parent contact number is replaced and verified by an administrator.',
+        updatedAt: new Date(),
+      })
+      .where(eq(smsNotifications.id, existing.id))
+      .returning();
+    return failedRow;
+  }
+
+  const provider = (settings.gatewayProvider || 'msg91') as SmsGatewayProvider;
+  const senderIdentity =
+    provider === 'twilio' && process.env.TWILIO_FROM_NUMBER?.trim()
       ? process.env.TWILIO_FROM_NUMBER.trim()
       : settings.senderId;
-  const notificationProvider: SmsNotificationProvider = isDemoMode ? 'demo_airtel' : provider;
 
   const eventType = existing.eventType as SmsEventType;
   const template =
     eventType === 'check_in'
       ? settings.checkInMessageTemplate || DEFAULT_CHECK_IN_TEMPLATE
       : settings.checkOutMessageTemplate || DEFAULT_CHECK_OUT_TEMPLATE;
-  const dltTemplateId = isDemoMode
-    ? ''
-    : eventType === 'check_in'
+  const dltTemplateId =
+    eventType === 'check_in'
       ? settings.dltCheckInTemplateId || ''
       : settings.dltCheckOutTemplateId || '';
 
@@ -993,52 +1001,15 @@ export async function retryFailedSmsNotification(params: {
         recipientPhone: sanitizeText(stu.guardianContact, 40),
         senderIdentity,
         messageBody,
-        gatewayProvider: notificationProvider,
+        gatewayProvider: provider,
         dltTemplateId,
         status: 'failed',
-        errorMessage: `${phoneCheck.reason} Parent notifications never fall back to the student's login phone.`,
+        errorMessage: `${phoneCheck.reason} Update the student record with a valid parent/guardian mobile number.`,
         updatedAt: new Date(),
       })
       .where(eq(smsNotifications.id, existing.id))
       .returning();
     return failedRow;
-  }
-
-  if (isDemoMode) {
-    const now = new Date();
-    const demoRefId = `DEMO-${existing.id}-${now.getTime().toString(36).toUpperCase()}`;
-    const [demoRow] = await db
-      .update(smsNotifications)
-      .set({
-        recipientPhone: phoneCheck.e164,
-        senderIdentity,
-        messageBody,
-        gatewayProvider: 'demo_airtel',
-        dltTemplateId: '',
-        status: 'demo_only',
-        providerMessageId: demoRefId,
-        providerResponse: 'DEMO ONLY — Simulated locally via Demo Airtel number (not sent to carrier)',
-        errorMessage: '',
-        sentAt: null,
-        deliveredAt: null,
-        updatedAt: now,
-      })
-      .where(eq(smsNotifications.id, existing.id))
-      .returning();
-
-    await logActivity({
-      organizationId: params.organizationId,
-      userId: params.actorUserId,
-      userName: params.actorUserName,
-      action: `Simulated ${eventType === 'check_in' ? 'Check-in' : 'Check-out'} SMS (DEMO ONLY)`,
-      entityType: 'sms_notification',
-      entityId: demoRow.id,
-      referenceText: `${stu.fullName} → ${phoneCheck.e164} (Demo Airtel ${senderIdentity})`,
-      verificationMethod: 'DEMO AIRTEL',
-      result: 'DEMO ONLY',
-    });
-
-    return demoRow;
   }
 
   const { formattedTime } = formatSmsDateTime(
@@ -1069,7 +1040,7 @@ export async function retryFailedSmsNotification(params: {
       recipientPhone: phoneCheck.e164,
       senderIdentity,
       messageBody,
-      gatewayProvider: notificationProvider,
+      gatewayProvider: provider,
       dltTemplateId,
       status: result.status,
       providerMessageId: result.providerMessageId,
@@ -1089,7 +1060,7 @@ export async function retryFailedSmsNotification(params: {
     action: `Retried ${eventType === 'check_in' ? 'Check-in' : 'Check-out'} SMS`,
     entityType: 'sms_notification',
     entityId: updatedRow.id,
-    referenceText: `${stu.fullName} → ${phoneCheck.e164} (Attempt #${updatedRow.attemptCount})`,
+    referenceText: `${stu.fullName} → ${maskParentPhoneNumber(phoneCheck.e164)} (Attempt #${updatedRow.attemptCount})`,
     verificationMethod: provider.toUpperCase(),
     result: result.ok ? 'Success' : 'Failed',
   });
@@ -1139,7 +1110,6 @@ export async function listSmsNotificationsWithStudents(params: {
     checkOutCount: rows.filter((r) => r.eventType === 'check_out').length,
     sent: rows.filter((r) => r.status === 'sent').length,
     delivered: rows.filter((r) => r.status === 'delivered').length,
-    demoOnly: rows.filter((r) => r.status === 'demo_only').length,
     failed: rows.filter((r) => r.status === 'failed').length,
     pending: rows.filter((r) => r.status === 'pending').length,
   };
@@ -1164,5 +1134,11 @@ export async function listSmsNotificationsWithStudents(params: {
     );
   }
 
-  return { summary, notifications: filtered };
+  return {
+    summary,
+    notifications: filtered.map((r) => ({
+      ...r,
+      recipientPhone: r.recipientPhone ? maskParentPhoneNumber(r.recipientPhone) : '',
+    })),
+  };
 }

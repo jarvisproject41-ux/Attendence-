@@ -179,11 +179,6 @@ export const ClassesView: React.FC<ClassesViewProps> = ({
                       <h2 className="font-display text-base font-bold text-[#263247]">
                         {cls.name}
                       </h2>
-                      {cls.isDemo && (
-                        <span className="text-[11px] px-2 py-0.5 rounded-md bg-[#F4CE62]/20 text-[#8A6709] font-medium">
-                          Demo
-                        </span>
-                      )}
                     </div>
                     <div className="text-xs text-[#64748B] mt-0.5">
                       AY {cls.academicYear} · Capacity {cls.capacity}

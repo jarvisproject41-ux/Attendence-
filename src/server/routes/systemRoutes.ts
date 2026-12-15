@@ -127,26 +127,29 @@ router.get('/admin-dashboard', requireRole('admin'), async (req: AuthRequest, re
     const attendancePercentage =
       totalStudents > 0 ? Math.round((presentToday / totalStudents) * 1000) / 10 : 0;
 
-    const classOverview = orgClasses.map((cls) => {
-      const clsDivs = orgDivisions.filter((d) => d.classId === cls.id);
-      const clsStudents = orgStudents.filter((s) => s.classId === cls.id);
-      const clsPresent = todayAttendance.filter(
-        (a) => a.classId === cls.id && a.status === 'present'
-      ).length;
-      const clsAbsent = todayAttendance.filter(
-        (a) => a.classId === cls.id && a.status === 'absent'
-      ).length;
-      return {
-        id: cls.id,
-        name: cls.name,
-        academicYear: cls.academicYear,
-        firstDivisionId: clsDivs[0]?.id || null,
-        divisionCount: clsDivs.length,
-        totalStudents: clsStudents.length,
-        presentToday: clsPresent,
-        absentToday: clsAbsent,
-      };
-    });
+    const classOverview = orgClasses
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+      .map((cls) => {
+        const clsDivs = orgDivisions.filter((d) => d.classId === cls.id);
+        const clsStudents = orgStudents.filter((s) => s.classId === cls.id);
+        const clsPresent = todayAttendance.filter(
+          (a) => a.classId === cls.id && a.status === 'present'
+        ).length;
+        const clsAbsent = todayAttendance.filter(
+          (a) => a.classId === cls.id && a.status === 'absent'
+        ).length;
+        return {
+          id: cls.id,
+          name: cls.name,
+          academicYear: cls.academicYear,
+          firstDivisionId: clsDivs[0]?.id || null,
+          divisionCount: clsDivs.length,
+          totalStudents: clsStudents.length,
+          presentToday: clsPresent,
+          absentToday: clsAbsent,
+        };
+      });
 
     res.json({
       todayDate: today,
@@ -420,10 +423,15 @@ router.post('/demo/seed', requireRole('admin'), sensitiveMutationLimiter, async 
       authUser.id,
       authUser.fullName
     );
-    res.json(result);
+    res.json({
+      ...result,
+      message: result.alreadySeeded
+        ? 'All 50 sample student records across Class 1–10 are already present in the database.'
+        : `Loaded ${result.studentsInserted} complete student records across Class 1–10 (Sections A, B, C).`,
+    });
   } catch (err) {
-    console.error('Seed demo error:', err);
-    res.status(500).json({ error: 'Failed to seed demonstration data' });
+    console.error('Seed roster error:', err);
+    res.status(500).json({ error: 'Failed to seed student roster' });
   }
 });
 
@@ -435,7 +443,12 @@ router.delete('/demo/clear', requireRole('admin'), sensitiveMutationLimiter, asy
       .where(and(eq(classSchedules.organizationId, authUser.organizationId), eq(classSchedules.isDemo, true)));
     await db
       .delete(students)
-      .where(and(eq(students.organizationId, authUser.organizationId), eq(students.isDemo, true)));
+      .where(
+        and(
+          eq(students.organizationId, authUser.organizationId),
+          or(eq(students.isDemo, true), eq(students.isSampleRecord, true))
+        )
+      );
     await db
       .delete(teachers)
       .where(and(eq(teachers.organizationId, authUser.organizationId), eq(teachers.isDemo, true)));
@@ -447,17 +460,17 @@ router.delete('/demo/clear', requireRole('admin'), sensitiveMutationLimiter, asy
       organizationId: authUser.organizationId,
       userId: authUser.id,
       userName: authUser.fullName,
-      action: 'Demo dataset cleared',
+      action: 'Sample roster cleared',
       entityType: 'organization',
       entityId: authUser.organizationId,
-      referenceText: 'All sample demo records removed',
+      referenceText: 'All sample student and class records removed',
       result: 'Success',
     });
 
     res.json({ ok: true });
   } catch (err) {
-    console.error('Clear demo error:', err);
-    res.status(500).json({ error: 'Failed to clear demo records' });
+    console.error('Clear sample roster error:', err);
+    res.status(500).json({ error: 'Failed to clear sample records' });
   }
 });
 

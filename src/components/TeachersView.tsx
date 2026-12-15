@@ -337,11 +337,6 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
                     >
                       {t.isActive ? 'Active' : 'Inactive'}
                     </span>
-                    {t.isDemo && (
-                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-[#F4CE62]/25 text-[#8A6810]">
-                        Demo
-                      </span>
-                    )}
                   </div>
 
                   <div className="text-xs text-[#64748B] mt-1">

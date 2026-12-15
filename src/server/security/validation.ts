@@ -41,6 +41,27 @@ export function sanitizeText(
   return cleaned;
 }
 
+const MULTILINE_CONTROL_CHARS_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
+
+export function sanitizeMultilineText(
+  value: unknown,
+  maxLen = 1000
+): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'object') {
+    throw new ValidationError('Invalid text input format');
+  }
+  let cleaned = String(value)
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(MULTILINE_CONTROL_CHARS_RE, '')
+    .replace(HTML_TAG_RE, '');
+  if (cleaned.length > maxLen) {
+    cleaned = cleaned.slice(0, maxLen);
+  }
+  return cleaned;
+}
+
 export function parseRequiredText(
   value: unknown,
   fieldName: string,

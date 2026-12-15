@@ -31,8 +31,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     organization?.settings || DEFAULT_SETTINGS
   );
   const [saving, setSaving] = useState(false);
-  const [demoBusy, setDemoBusy] = useState(false);
-  const [confirmClearDemo, setConfirmClearDemo] = useState(false);
+  const [rosterBusy, setRosterBusy] = useState(false);
+  const [confirmClearRoster, setConfirmClearRoster] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -67,8 +67,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleSeedDemo = async () => {
-    setDemoBusy(true);
+  const handleLoadRoster = async () => {
+    setRosterBusy(true);
     setError(null);
     setMessage(null);
     try {
@@ -79,28 +79,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       onDataChanged();
       setMessage(
         res.message ||
-          'Demo dataset loaded (clearly marked as Demo records across Classes, Students, and Schedule).'
+          '50 complete student records across Class 1 to Class 10 (Sections A, B, C) are loaded.'
       );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to seed demo records');
+      setError(err instanceof Error ? err.message : 'Failed to load student roster');
     } finally {
-      setDemoBusy(false);
+      setRosterBusy(false);
     }
   };
 
-  const handleClearDemo = async () => {
-    setDemoBusy(true);
+  const handleClearRoster = async () => {
+    setRosterBusy(true);
     setError(null);
     setMessage(null);
     try {
       await apiRequest('/api/system/demo/clear', { method: 'DELETE' });
-      setConfirmClearDemo(false);
+      setConfirmClearRoster(false);
       onDataChanged();
-      setMessage('All demonstration records have been removed.');
+      setMessage('Sample student roster records have been removed.');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to clear demo records');
+      setError(err instanceof Error ? err.message : 'Failed to clear sample student records');
     } finally {
-      setDemoBusy(false);
+      setRosterBusy(false);
     }
   };
 
@@ -113,7 +113,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div>
           <h1 className="font-display text-xl font-bold text-[#263247]">Settings</h1>
           <p className="text-xs text-[#64748B] mt-0.5">
-            Configure school details, attendance verification policies, and demonstration data.
+            Configure school details, attendance verification policies, and school student roster data.
           </p>
         </div>
       </div>
@@ -310,50 +310,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div>
           <h2 className="font-display text-sm font-bold text-[#263247] flex items-center gap-2">
             <Database className="w-4 h-4 text-[#A78BFA]" />
-            <span>Demonstration Sample Data</span>
+            <span>School Student Roster</span>
           </h2>
           <p className="text-xs text-[#64748B] mt-0.5">
-            Demo classes, timetable slots, and 5 sample students are clearly marked with a{' '}
-            <span className="font-mono text-[#8A6709] bg-[#F4CE62]/20 px-1.5 py-0.5 rounded">
-              Demo
-            </span>{' '}
-            tag so they are never confused with live school records.
+            Populate 50 complete student records across Class 1 to Class 10 (Sections A, B, and C)
+            with individual portraits, parent details, and QR passes. External SMS stays paused on
+            sample records until an administrator updates and verifies their parent contact number.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            disabled={demoBusy}
-            onClick={handleSeedDemo}
+            disabled={rosterBusy}
+            onClick={handleLoadRoster}
             className="h-9 px-3.5 rounded-xl border border-[#DCE5F5] hover:bg-[#F8FAFF] text-xs font-medium text-[#263247] disabled:opacity-50"
           >
-            Seed Demo Dataset
+            Load 50 Student Records
           </button>
 
-          {!confirmClearDemo ? (
+          {!confirmClearRoster ? (
             <button
               type="button"
-              disabled={demoBusy}
-              onClick={() => setConfirmClearDemo(true)}
+              disabled={rosterBusy}
+              onClick={() => setConfirmClearRoster(true)}
               className="h-9 px-3.5 rounded-xl border border-[#EF6B6B]/40 text-[#D64B4B] hover:bg-red-50 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Clear Demo Records</span>
+              <span>Clear Sample Records</span>
             </button>
           ) : (
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={demoBusy}
-                onClick={handleClearDemo}
+                disabled={rosterBusy}
+                onClick={handleClearRoster}
                 className="h-9 px-3.5 rounded-xl bg-[#EF6B6B] hover:bg-[#DC5555] text-white text-xs font-semibold disabled:opacity-50"
               >
-                Confirm Delete Demo Data
+                Confirm Clear Sample Roster
               </button>
               <button
                 type="button"
-                onClick={() => setConfirmClearDemo(false)}
+                onClick={() => setConfirmClearRoster(false)}
                 className="h-9 px-3 rounded-xl border border-[#DCE5F5] text-xs text-[#64748B] hover:bg-[#F8FAFF]"
               >
                 Cancel

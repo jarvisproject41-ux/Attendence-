@@ -5,6 +5,7 @@ import {
   Camera,
   Check,
   CreditCard,
+  LogOut,
   RefreshCw,
   ScanLine,
   Upload,
@@ -12,11 +13,20 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
-import type { AttendanceRow } from '../types.ts';
+import type { AttendanceRow, SmsDispatchOutcome } from '../types.ts';
+
+export interface ScanCompletionFeedback {
+  action: 'check_in' | 'check_out' | 'rejected';
+  studentName: string;
+  smsOutcome?: SmsDispatchOutcome | null;
+}
 
 interface VerifiedStudentPayload {
+  scanAction?: 'check_in' | 'check_out';
   qrPassId: number;
+  qrToken?: string;
   attendanceDate: string;
+  checkInTime?: string | null;
   student: {
     id: number;
     studentCode: string;
@@ -37,8 +47,9 @@ interface PhotoVerificationModalProps {
   classStudents: AttendanceRow[];
   initialStudentForManual?: AttendanceRow | null;
   canConfirmVerify?: boolean;
+  canScanQr?: boolean;
   onClose: () => void;
-  onCompleted: () => void;
+  onCompleted: (feedback?: ScanCompletionFeedback) => void;
 }
 
 export const PhotoVerificationModal: React.FC<PhotoVerificationModalProps> = ({
@@ -46,10 +57,11 @@ export const PhotoVerificationModal: React.FC<PhotoVerificationModalProps> = ({
   classStudents,
   initialStudentForManual,
   canConfirmVerify = true,
+  canScanQr = true,
   onClose,
   onCompleted,
 }) => {
-  const [step, setStep] = useState<'scan' | 'capture' | 'verify' | 'manual_id'>(
+  const [step, setStep] = useState<'scan' | 'capture' | 'verify' | 'manual_id' | 'checkout'>(
     initialStudentForManual ? 'manual_id' : 'scan'
   );
   const [verifiedData, setVerifiedData] = useState<VerifiedStudentPayload | null>(
@@ -119,21 +131,29 @@ export const PhotoVerificationModal: React.FC<PhotoVerificationModalProps> = ({
 
   const verifyQrToken = useCallback(
     async (token: string) => {
-      if (!token.trim()) return;
+      const trimmed = token.trim();
+      if (!trimmed) return;
       setBusy(true);
       setError(null);
       try {
         const res = await apiRequest<VerifiedStudentPayload>('/api/attendance/qr/verify', {
           method: 'POST',
-          body: JSON.stringify({ token: token.trim(), attendanceDate }),
+          body: JSON.stringify({ token: trimmed, attendanceDate }),
         });
         stopCamera();
-        setVerifiedData(res);
+        setVerifiedData({
+          ...res,
+          qrToken: res.qrToken || trimmed,
+        });
         setLivePhotoData(null);
         setRejectionMode(false);
         setRejectionReason('');
-        setFacingMode('user');
-        setStep('capture');
+        if (res.scanAction === 'check_out') {
+          setStep('checkout');
+        } else {
+          setFacingMode('user');
+          setStep('capture');
+        }
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : 'QR pass verification failed');
       } finally {
@@ -275,18 +295,25 @@ export const PhotoVerificationModal: React.FC<PhotoVerificationModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      await apiRequest('/api/attendance/verify-photo', {
-        method: 'POST',
-        body: JSON.stringify({
-          studentId: verifiedData.student.id,
-          qrPassId: verifiedData.qrPassId || null,
-          attendanceDate,
-          livePhotoData,
-          result,
-          rejectionReason: result === 'rejected' ? rejectionReason : undefined,
-        }),
+      const res = await apiRequest<{ smsOutcome?: SmsDispatchOutcome | null }>(
+        '/api/attendance/verify-photo',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            studentId: verifiedData.student.id,
+            qrPassId: verifiedData.qrPassId || null,
+            attendanceDate,
+            livePhotoData,
+            result,
+            rejectionReason: result === 'rejected' ? rejectionReason : undefined,
+          }),
+        }
+      );
+      onCompleted({
+        action: result === 'confirmed' ? 'check_in' : 'rejected',
+        studentName: verifiedData.student.fullName,
+        smsOutcome: result === 'confirmed' ? res.smsOutcome || null : null,
       });
-      onCompleted();
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save verification result');
@@ -305,19 +332,60 @@ export const PhotoVerificationModal: React.FC<PhotoVerificationModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      await apiRequest('/api/attendance/manual-id-verify', {
-        method: 'POST',
-        body: JSON.stringify({
-          studentId: verifiedData.student.id,
-          attendanceDate,
-          idDocumentType: idDocType,
-          reason: manualReason,
-        }),
+      const res = await apiRequest<{ smsOutcome?: SmsDispatchOutcome | null }>(
+        '/api/attendance/manual-id-verify',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            studentId: verifiedData.student.id,
+            attendanceDate,
+            idDocumentType: idDocType,
+            reason: manualReason,
+          }),
+        }
+      );
+      onCompleted({
+        action: 'check_in',
+        studentName: verifiedData.student.fullName,
+        smsOutcome: res.smsOutcome || null,
       });
-      onCompleted();
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to record manual ID verification');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmQrCheckOut = async () => {
+    if (!verifiedData) return;
+    if (!canScanQr) {
+      setError('QR scanning permission is disabled for your teacher account.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{ smsOutcome?: SmsDispatchOutcome | null }>(
+        '/api/attendance/checkout',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            studentId: verifiedData.student.id,
+            qrToken: verifiedData.qrToken,
+            attendanceDate,
+            method: 'qr_pass',
+          }),
+        }
+      );
+      onCompleted({
+        action: 'check_out',
+        studentName: verifiedData.student.fullName,
+        smsOutcome: res.smsOutcome || null,
+      });
+      onClose();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to record QR check-out');
     } finally {
       setBusy(false);
     }
@@ -333,21 +401,24 @@ export const PhotoVerificationModal: React.FC<PhotoVerificationModalProps> = ({
                 <ScanLine className="w-4 h-4" />
               </div>
               <h3 className="font-display text-base font-bold text-[#263247]">
-                {step === 'scan' && 'Step 1: Scan Student QR Pass'}
+                {step === 'scan' && 'Step 1: Scan Student QR Pass (Entry or Exit)'}
                 {step === 'capture' && 'Step 2: Capture Live Student Photograph'}
                 {step === 'verify' && 'Step 3: Side-by-Side Visual Photo Verification'}
                 {step === 'manual_id' && 'Manual Student ID Card Verification'}
+                {step === 'checkout' && 'Confirm Student Exit & Check-out'}
               </h3>
             </div>
             <p className="text-xs text-[#64748B] mt-1">
               {step === 'scan' &&
-                'Point camera at the student QR pass. Attendance is not marked until photo verification is confirmed.'}
+                'Scan a student QR pass for entry check-in or exit check-out. Parent SMS is triggered automatically after confirmation.'}
               {step === 'capture' &&
                 'Take a live photograph of the person currently presenting the QR pass.'}
               {step === 'verify' &&
                 'Visually compare the registered photo (left) with the live photo (right) before marking Present.'}
               {step === 'manual_id' &&
                 'Inspect the student physical school ID card and confirm identity manually.'}
+              {step === 'checkout' &&
+                'Verify the departing student and confirm exit to record check-out and send the parent departure message.'}
             </p>
           </div>
           <button
@@ -432,26 +503,57 @@ export const PhotoVerificationModal: React.FC<PhotoVerificationModalProps> = ({
             </div>
 
             {classStudents.some((s) => s.qrToken) && (
-              <div className="pt-2 border-t border-[#EDF2FC]">
-                <label className="block text-[11px] text-[#64748B] mb-1.5">
-                  Select an active class student pass to simulate scan:
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {classStudents
-                    .filter((s) => s.qrToken && s.status !== 'present')
-                    .slice(0, 5)
-                    .map((s) => (
-                      <button
-                        key={s.studentId}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => s.qrToken && verifyQrToken(s.qrToken)}
-                        className="px-2.5 py-1 rounded-xl border border-[#DCE5F5] hover:border-[#5B8DEF] hover:bg-[#F8FAFF] text-xs text-[#263247] bg-white transition-colors"
-                      >
-                        {s.fullName} (Roll {s.rollNumber})
-                      </button>
-                    ))}
-                </div>
+              <div className="pt-2 border-t border-[#EDF2FC] space-y-2.5">
+                {classStudents.some((s) => s.qrToken && s.status !== 'present') && (
+                  <div>
+                    <label className="block text-[11px] text-[#64748B] mb-1.5">
+                      Entry Scan (Not Checked In):
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {classStudents
+                        .filter((s) => s.qrToken && s.status !== 'present')
+                        .slice(0, 5)
+                        .map((s) => (
+                          <button
+                            key={s.studentId}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => s.qrToken && verifyQrToken(s.qrToken)}
+                            className="px-2.5 py-1 rounded-xl border border-[#DCE5F5] hover:border-[#5B8DEF] hover:bg-[#F8FAFF] text-xs text-[#263247] bg-white transition-colors"
+                          >
+                            {s.fullName} (Roll {s.rollNumber})
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+                {classStudents.some((s) => s.qrToken && s.status === 'present' && !s.checkOutTime) && (
+                  <div>
+                    <label className="block text-[11px] text-[#6D4CD9] font-medium mb-1.5">
+                      Exit Scan (Already in Class · Send Departure SMS):
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {classStudents
+                        .filter((s) => s.qrToken && s.status === 'present' && !s.checkOutTime)
+                        .slice(0, 5)
+                        .map((s) => (
+                          <button
+                            key={s.studentId}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => s.qrToken && verifyQrToken(s.qrToken)}
+                            className="px-2.5 py-1 rounded-xl border border-[#A78BFA]/45 hover:border-[#6D4CD9] hover:bg-[#A78BFA]/10 text-xs text-[#263247] bg-white transition-colors inline-flex items-center gap-1"
+                          >
+                            <LogOut className="w-3 h-3 text-[#6D4CD9]" />
+                            <span>
+                              {s.fullName} (Roll {s.rollNumber})
+                            </span>
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -811,6 +913,92 @@ export const PhotoVerificationModal: React.FC<PhotoVerificationModalProps> = ({
               </button>
             </div>
           </form>
+        )}
+
+        {/* QR EXIT / CHECK-OUT CONFIRMATION */}
+        {step === 'checkout' && verifiedData && (
+          <div className="mt-4 space-y-4">
+            <div className="p-4 rounded-2xl bg-[#F8FAFF] border border-[#E5ECF8] flex flex-col sm:flex-row sm:items-center gap-4">
+              <div className="w-16 h-16 rounded-2xl border border-[#DCE5F5] bg-white overflow-hidden flex items-center justify-center shrink-0">
+                {verifiedData.registeredPhotoData ? (
+                  <img
+                    src={verifiedData.registeredPhotoData}
+                    alt={verifiedData.student.fullName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="text-sm font-bold text-[#4373D6]">
+                    {verifiedData.student.fullName
+                      .split(' ')
+                      .map((p) => p[0])
+                      .join('')
+                      .slice(0, 2)
+                      .toUpperCase()}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex-1 min-w-0 grid grid-cols-2 gap-2 text-xs">
+                <div>
+                  <div className="text-[#64748B]">Student</div>
+                  <div className="font-semibold text-[#263247] text-sm">
+                    {verifiedData.student.fullName}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[#64748B]">Roll / Class</div>
+                  <div className="font-mono text-[#263247]">
+                    Roll {verifiedData.student.rollNumber} · {verifiedData.student.className}{' '}
+                    {verifiedData.student.divisionName}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[#64748B]">Checked In At</div>
+                  <div className="font-mono text-[#379E85] font-medium">
+                    {verifiedData.checkInTime
+                      ? new Date(verifiedData.checkInTime).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })
+                      : 'Checked In'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[#64748B]">Exit Time ({attendanceDate})</div>
+                  <div className="font-mono text-[#6D4CD9] font-semibold">{nowClock}</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-[#A78BFA]/10 border border-[#A78BFA]/35 text-xs text-[#263247]">
+              Confirming exit will record check-out for{' '}
+              <span className="font-semibold">{verifiedData.student.fullName}</span> and immediately
+              notify their registered parent/guardian that the student is out from class.
+            </div>
+
+            <div className="pt-2 border-t border-[#EDF2FC] flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setVerifiedData(null);
+                  setStep('scan');
+                }}
+                className="h-9 px-3 rounded-xl border border-[#DCE5F5] text-xs font-medium text-[#263247] hover:bg-[#F8FAFF]"
+              >
+                Scan Another Pass
+              </button>
+              <button
+                type="button"
+                disabled={busy || !canScanQr}
+                onClick={handleConfirmQrCheckOut}
+                className="h-9 px-4 rounded-xl bg-[#6D4CD9] text-white text-xs font-semibold hover:bg-[#5B3BC4] inline-flex items-center gap-1.5 disabled:opacity-45 shadow-xs"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{busy ? 'Recording Exit...' : 'Confirm Exit & Notify Parent'}</span>
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </div>

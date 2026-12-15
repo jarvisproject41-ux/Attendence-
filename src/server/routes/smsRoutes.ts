@@ -14,13 +14,12 @@ import {
   ValidationError,
 } from '../security/validation.ts';
 import {
-  DEFAULT_DEMO_AIRTEL_NUMBER,
   getOrCreateSmsSettings,
   getSmsProviderEnvStatus,
   listSmsNotificationsWithStudents,
+  maskParentPhoneNumber,
   retryFailedSmsNotification,
   type SmsGatewayProvider,
-  validateDemoAirtelNumber,
   validateDltId,
   validateSenderIdentity,
   validateSmsTemplate,
@@ -121,17 +120,8 @@ router.put('/settings', sensitiveMutationLimiter, async (req: AuthRequest, res) 
     const current = await getOrCreateSmsSettings(authUser.organizationId);
     const body = req.body || {};
 
-    const nextDemoMode =
-      body.demoMode !== undefined ? Boolean(body.demoMode) : Boolean(current.demoMode);
-
-    // Enabling Demo SMS Mode activates automatic parent notification simulation immediately
-    // unless the Admin explicitly sets enabled: false in the same request.
     const nextEnabled =
-      body.enabled !== undefined
-        ? Boolean(body.enabled)
-        : nextDemoMode && !current.demoMode
-          ? true
-          : current.enabled;
+      body.enabled !== undefined ? Boolean(body.enabled) : current.enabled;
 
     const nextCountryCode =
       body.countryCode !== undefined
@@ -143,11 +133,6 @@ router.put('/settings', sensitiveMutationLimiter, async (req: AuthRequest, res) 
             return cc;
           })()
         : current.countryCode;
-
-    const nextDemoSenderNumber =
-      body.demoSenderNumber !== undefined
-        ? validateDemoAirtelNumber(body.demoSenderNumber, nextCountryCode)
-        : current.demoSenderNumber || DEFAULT_DEMO_AIRTEL_NUMBER;
 
     const nextProvider = (
       body.gatewayProvider !== undefined
@@ -193,8 +178,6 @@ router.put('/settings', sensitiveMutationLimiter, async (req: AuthRequest, res) 
       .update(smsSettings)
       .set({
         enabled: nextEnabled,
-        demoMode: nextDemoMode,
-        demoSenderNumber: nextDemoSenderNumber,
         gatewayProvider: nextProvider,
         senderId: nextSenderId,
         countryCode: nextCountryCode,
@@ -221,11 +204,7 @@ router.put('/settings', sensitiveMutationLimiter, async (req: AuthRequest, res) 
       action: 'SMS settings updated',
       entityType: 'sms_settings',
       entityId: updated.id,
-      referenceText: `${updated.enabled ? 'Enabled' : 'Disabled'} · ${
-        updated.demoMode
-          ? `DEMO SMS MODE (Airtel ${updated.demoSenderNumber})`
-          : `${updated.gatewayProvider.toUpperCase()} · Sender ${updated.senderId}`
-      }`,
+      referenceText: `${updated.enabled ? 'Enabled' : 'Disabled'} · ${updated.gatewayProvider.toUpperCase()} · Sender ${updated.senderId}`,
       result: 'Success',
     });
 
@@ -255,7 +234,7 @@ router.get('/notifications', async (req: AuthRequest, res) => {
     const status = req.query.status
       ? parseEnum(
           String(req.query.status),
-          ['all', 'pending', 'sent', 'delivered', 'failed', 'demo_only'] as const,
+          ['all', 'pending', 'sent', 'delivered', 'failed'] as const,
           'status'
         )
       : 'all';
@@ -292,7 +271,14 @@ router.post('/notifications/:id/retry', sensitiveMutationLimiter, async (req: Au
       actorUserName: authUser.fullName,
     });
 
-    res.json({ notification: updated });
+    res.json({
+      notification: {
+        ...updated,
+        recipientPhone: updated.recipientPhone
+          ? maskParentPhoneNumber(updated.recipientPhone)
+          : '',
+      },
+    });
   } catch (err) {
     if (err instanceof ValidationError) {
       return res.status(err.status).json({ error: err.message });

@@ -46,15 +46,40 @@ export function parseCsvText(csvText: string): Array<Record<string, string>> {
   const headers = lines[0].map((h) => h.trim().toLowerCase());
 
   const normalizeKey = (h: string): string => {
-    if (h.includes('name') && !h.includes('class') && !h.includes('guardian')) return 'fullName';
-    if (h.includes('roll')) return 'rollNumber';
-    if (h.includes('class')) return 'className';
-    if (h.includes('div') || h.includes('section')) return 'divisionName';
-    if (h.includes('email')) return 'email';
-    if (h.includes('phone') || h.includes('mobile')) return 'phone';
-    if (h.includes('guardian') && h.includes('name')) return 'guardianName';
-    if (h.includes('guardian')) return 'guardianContact';
-    return h;
+    const clean = h.replace(/['"]/g, '').trim();
+    if (clean.includes('admission') && (clean.includes('no') || clean.includes('num') || clean.includes('id'))) {
+      return 'admissionNumber';
+    }
+    if (clean.includes('admission') && clean.includes('date')) return 'admissionDate';
+    if (clean.includes('student') && (clean.includes('code') || clean === 'student id')) {
+      return 'studentCode';
+    }
+    if (clean.includes('father')) return 'fatherName';
+    if (clean.includes('mother')) return 'motherName';
+    if (clean.includes('whatsapp')) return 'whatsappNumber';
+    if (clean.includes('alternate') || clean.includes('alt mobile') || clean.includes('alt phone')) {
+      return 'alternateMobile';
+    }
+    if (clean.includes('emergency')) return 'emergencyContact';
+    if ((clean.includes('guardian') || clean.includes('parent')) && clean.includes('name')) {
+      return 'guardianName';
+    }
+    if (clean.includes('guardian') || clean.includes('parent')) return 'guardianContact';
+    if (clean.includes('name') && !clean.includes('class')) return 'fullName';
+    if (clean.includes('roll')) return 'rollNumber';
+    if (clean.includes('class')) return 'className';
+    if (clean.includes('div') || clean.includes('section')) return 'divisionName';
+    if (clean.includes('email')) return 'email';
+    if (clean.includes('gender')) return 'gender';
+    if (clean.includes('blood')) return 'bloodGroup';
+    if (clean.includes('birth') || clean === 'dob') return 'dateOfBirth';
+    if (clean.includes('pin') || clean.includes('postal') || clean.includes('zip')) return 'pinCode';
+    if (clean.includes('city')) return 'city';
+    if (clean.includes('state')) return 'state';
+    if (clean.includes('address')) return 'address';
+    if (clean.includes('status')) return 'status';
+    if (clean.includes('phone') || clean.includes('mobile')) return 'phone';
+    return clean;
   };
 
   const mappedHeaders = headers.map(normalizeKey);

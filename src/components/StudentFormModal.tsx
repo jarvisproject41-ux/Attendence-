@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Trash2, Upload, X } from 'lucide-react';
+import { Camera, Trash2, Upload, User, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import type { ClassItem, StudentItem } from '../types.ts';
 
@@ -12,6 +12,8 @@ interface StudentFormModalProps {
   onClose: () => void;
   onSaved: () => void;
 }
+
+const BLOOD_GROUPS = ['', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 
 export const StudentFormModal: React.FC<StudentFormModalProps> = ({
   classes,
@@ -26,6 +28,10 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
     classes.find((c) => c.id === (editStudent?.classId || initialClassId)) || classes[0];
   const [fullName, setFullName] = useState(editStudent?.fullName || initialName);
   const [rollNumber, setRollNumber] = useState(editStudent?.rollNumber || '');
+  const [admissionNumber, setAdmissionNumber] = useState(editStudent?.admissionNumber || '');
+  const [admissionDate, setAdmissionDate] = useState(
+    editStudent?.admissionDate || new Date().toISOString().slice(0, 10)
+  );
   const [classId, setClassId] = useState<number>(
     editStudent?.classId || initialClassId || defaultCls?.id || 0
   );
@@ -33,15 +39,32 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
   const [divisionId, setDivisionId] = useState<number>(
     editStudent?.divisionId || initialDivisionId || selectedClass?.divisions[0]?.id || 0
   );
-  const [email, setEmail] = useState(editStudent?.email || '');
-  const [phone, setPhone] = useState(editStudent?.phone || '');
+  const [isActive, setIsActive] = useState<boolean>(editStudent ? editStudent.isActive : true);
+
+  // Parent & Contact Details
+  const [fatherName, setFatherName] = useState(editStudent?.fatherName || '');
+  const [motherName, setMotherName] = useState(editStudent?.motherName || '');
   const [guardianName, setGuardianName] = useState(editStudent?.guardianName || '');
   const [guardianContact, setGuardianContact] = useState(editStudent?.guardianContact || '');
-  const [address, setAddress] = useState(editStudent?.address || '');
+  const [whatsappNumber, setWhatsappNumber] = useState(editStudent?.whatsappNumber || '');
+  const [alternateMobile, setAlternateMobile] = useState(editStudent?.alternateMobile || '');
+  const [emergencyContact, setEmergencyContact] = useState(editStudent?.emergencyContact || '');
+
+  // Personal & Address Details
+  const [gender, setGender] = useState(editStudent?.gender || '');
   const [dateOfBirth, setDateOfBirth] = useState(editStudent?.dateOfBirth || '');
-  const [admissionNumber, setAdmissionNumber] = useState(editStudent?.admissionNumber || '');
+  const [bloodGroup, setBloodGroup] = useState(editStudent?.bloodGroup || '');
+  const [email, setEmail] = useState(editStudent?.email || '');
+  const [phone, setPhone] = useState(editStudent?.phone || '');
+  const [address, setAddress] = useState(editStudent?.address || '');
+  const [city, setCity] = useState(editStudent?.city || '');
+  const [stateName, setStateName] = useState(editStudent?.state || '');
+  const [pinCode, setPinCode] = useState(editStudent?.pinCode || '');
   const [notes, setNotes] = useState(editStudent?.notes || '');
-  const [photoData, setPhotoData] = useState<string | null>(null);
+
+  // Photo state
+  const [photoData, setPhotoData] = useState<string | null>(editStudent?.photoPreview || null);
+  const [photoDirty, setPhotoDirty] = useState(false);
   const [photoConsent, setPhotoConsent] = useState(editStudent?.photoConsent || false);
   const [consentBy, setConsentBy] = useState(editStudent?.guardianName || '');
   const [cameraActive, setCameraActive] = useState(false);
@@ -53,7 +76,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
-    if (editStudent && editStudent.hasPhoto) {
+    if (editStudent && editStudent.hasPhoto && !editStudent.photoPreview) {
       apiRequest<{ imageData: string }>(`/api/students/${editStudent.id}/photo`)
         .then((res) => setPhotoData(res.imageData))
         .catch(() => {
@@ -103,6 +126,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     setPhotoData(canvas.toDataURL('image/jpeg', 0.85));
+    setPhotoDirty(true);
     stopCamera();
   };
 
@@ -122,10 +146,19 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         setPhotoData(canvas.toDataURL('image/jpeg', 0.85));
+        setPhotoDirty(true);
       };
       img.src = String(reader.result);
     };
     reader.readAsDataURL(file);
+  };
+
+  const validatePhonePattern = (val: string) => {
+    const cleaned = val.replace(/[\s\-().]/g, '');
+    if (!cleaned) return true;
+    return /^(?:[6-9]\d{9}|0[6-9]\d{9}|91[6-9]\d{9}|\+91[6-9]\d{9}|\+[1-9]\d{7,14})$/.test(
+      cleaned
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -143,33 +176,78 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
       }
     }
 
+    const cleanedParentPhone = guardianContact.replace(/[\s\-().]/g, '');
+    if (
+      !cleanedParentPhone ||
+      !/^(?:[6-9]\d{9}|0[6-9]\d{9}|91[6-9]\d{9}|\+91[6-9]\d{9}|\+[1-9]\d{7,14})$/.test(
+        cleanedParentPhone
+      )
+    ) {
+      setError(
+        'Please enter a valid student-specific Parent / Guardian mobile number (10-digit Indian mobile or +XX format) for attendance SMS alerts.'
+      );
+      return;
+    }
+
+    if (!validatePhonePattern(whatsappNumber)) {
+      setError('Please enter a valid WhatsApp number or leave it blank.');
+      return;
+    }
+    if (!validatePhonePattern(alternateMobile)) {
+      setError('Please enter a valid Alternate Mobile number or leave it blank.');
+      return;
+    }
+    if (!validatePhonePattern(emergencyContact)) {
+      setError('Please enter a valid Emergency Contact number or leave it blank.');
+      return;
+    }
+
+    if (editStudent && photoDirty && photoData && !photoConsent) {
+      setError('Please confirm photo consent before updating the student photograph.');
+      return;
+    }
+
     setBusy(true);
     try {
+      const payload = {
+        fullName,
+        rollNumber,
+        admissionNumber,
+        admissionDate,
+        classId,
+        divisionId,
+        isActive,
+        fatherName,
+        motherName,
+        guardianName: guardianName || fatherName || motherName,
+        guardianContact,
+        whatsappNumber,
+        alternateMobile,
+        emergencyContact,
+        gender,
+        dateOfBirth,
+        bloodGroup,
+        email,
+        phone,
+        address,
+        city,
+        state: stateName,
+        pinCode,
+        notes,
+      };
+
       if (editStudent) {
         await apiRequest(`/api/students/${editStudent.id}`, {
           method: 'PATCH',
-          body: JSON.stringify({
-            fullName,
-            rollNumber,
-            classId,
-            divisionId,
-            email,
-            phone,
-            guardianName,
-            guardianContact,
-            address,
-            dateOfBirth,
-            admissionNumber,
-            notes,
-          }),
+          body: JSON.stringify(payload),
         });
-        if (photoData && photoConsent) {
+        if (photoDirty && photoData && photoConsent) {
           await apiRequest(`/api/students/${editStudent.id}/photo`, {
             method: 'PUT',
             body: JSON.stringify({
               photoData,
               consentGiven: true,
-              consentBy: consentBy || guardianName || fullName,
+              consentBy: consentBy || guardianName || fatherName || fullName,
             }),
           });
         }
@@ -177,21 +255,10 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
         await apiRequest('/api/students', {
           method: 'POST',
           body: JSON.stringify({
-            fullName,
-            rollNumber,
-            classId,
-            divisionId,
+            ...payload,
             photoData,
             photoConsent,
-            consentBy: consentBy || guardianName || fullName,
-            email,
-            phone,
-            guardianName,
-            guardianContact,
-            address,
-            dateOfBirth,
-            admissionNumber,
-            notes,
+            consentBy: consentBy || guardianName || fatherName || fullName,
           }),
         });
       }
@@ -206,10 +273,10 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-[#263247]/40 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
-      <div className="dp-card w-full max-w-xl p-5 my-auto max-h-[92vh] overflow-y-auto">
+      <div className="dp-card w-full max-w-2xl p-5 my-auto max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between pb-3 border-b border-[#EDF2FC]">
           <h3 className="font-display text-base font-bold text-[#263247]">
-            {editStudent ? 'Edit Student Record' : 'Register New Student'}
+            {editStudent ? 'Edit Student Profile' : 'Register New Student'}
           </h3>
           <button
             type="button"
@@ -234,16 +301,19 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
           <div className="border border-[#E5ECF8] rounded-2xl p-3.5 bg-[#F8FAFF]/60">
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-bold text-[#263247]">
-                Registered Student Photograph *
+                Student Profile Photograph {!editStudent ? '*' : ''}
               </span>
               {photoData && (
                 <button
                   type="button"
-                  onClick={() => setPhotoData(null)}
+                  onClick={() => {
+                    setPhotoData(null);
+                    setPhotoDirty(true);
+                  }}
                   className="text-xs text-[#D64B4B] hover:underline flex items-center gap-1"
                 >
                   <Trash2 className="w-3 h-3" />
-                  Remove
+                  Clear Preview
                 </button>
               )}
             </div>
@@ -255,7 +325,10 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                 ) : photoData ? (
                   <img src={photoData} alt="Preview" className="w-full h-full object-cover" />
                 ) : (
-                  <span className="text-[11px] text-[#94A3B8] text-center px-2">No photo</span>
+                  <div className="flex flex-col items-center justify-center text-[#94A3B8]">
+                    <User className="w-7 h-7" />
+                    <span className="text-[10px] mt-0.5">No photo</span>
+                  </div>
                 )}
               </div>
 
@@ -264,7 +337,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                 <div className="flex flex-wrap gap-2">
                   <label className="h-8 px-3 rounded-xl border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] text-xs font-medium text-[#263247] flex items-center gap-1.5 cursor-pointer">
                     <Upload className="w-3.5 h-3.5 text-[#5B8DEF]" />
-                    <span>Upload Photo</span>
+                    <span>{photoData ? 'Change Photo' : 'Upload Photo'}</span>
                     <input
                       type="file"
                       accept="image/*"
@@ -311,105 +384,151 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   />
                   <span className="text-[11px] text-[#64748B] leading-snug">
                     Student / Parent or Guardian consent obtained for secure private photo storage
-                    and manual visual attendance verification.
+                    and visual attendance verification.
                   </span>
                 </label>
               </div>
             </div>
           </div>
 
-          {/* REQUIRED FIELDS */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-[#263247] mb-1">
-                Student Full Name *
-              </label>
-              <input
-                type="text"
-                required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="e.g., Aarav Sharma"
-                className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
-              />
-            </div>
+          {/* ACADEMIC DETAILS */}
+          <div className="space-y-2.5">
+            <div className="text-xs font-bold text-[#263247]">Academic Details</div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Student Full Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="e.g., Aarav Sharma"
+                  className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                />
+              </div>
 
-            <div>
-              <label className="block text-xs font-medium text-[#263247] mb-1">
-                Roll Number *
-              </label>
-              <input
-                type="text"
-                required
-                value={rollNumber}
-                onChange={(e) => setRollNumber(e.target.value)}
-                placeholder="e.g., 106"
-                className="w-full h-9 px-3 text-sm font-mono border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
-              />
-            </div>
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Roll Number *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={rollNumber}
+                  onChange={(e) => setRollNumber(e.target.value)}
+                  placeholder="e.g., 106"
+                  className="w-full h-9 px-3 text-sm font-mono border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                />
+              </div>
 
-            <div>
-              <label className="block text-xs font-medium text-[#263247] mb-1">Class *</label>
-              <select
-                value={classId}
-                onChange={(e) => {
-                  const nextId = Number(e.target.value);
-                  setClassId(nextId);
-                  const cls = classes.find((c) => c.id === nextId);
-                  if (cls && cls.divisions[0]) setDivisionId(cls.divisions[0].id);
-                }}
-                className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl bg-white focus:outline-none focus:border-[#5B8DEF]"
-              >
-                {classes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">Class *</label>
+                <select
+                  value={classId}
+                  onChange={(e) => {
+                    const nextId = Number(e.target.value);
+                    setClassId(nextId);
+                    const cls = classes.find((c) => c.id === nextId);
+                    if (cls && cls.divisions[0]) setDivisionId(cls.divisions[0].id);
+                  }}
+                  className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl bg-white focus:outline-none focus:border-[#5B8DEF]"
+                >
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div>
-              <label className="block text-xs font-medium text-[#263247] mb-1">Division *</label>
-              <select
-                value={divisionId}
-                onChange={(e) => setDivisionId(Number(e.target.value))}
-                className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl bg-white focus:outline-none focus:border-[#5B8DEF]"
-              >
-                {(selectedClass?.divisions || []).map((d) => (
-                  <option key={d.id} value={d.id}>
-                    Division {d.name}
-                  </option>
-                ))}
-              </select>
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">Section *</label>
+                <select
+                  value={divisionId}
+                  onChange={(e) => setDivisionId(Number(e.target.value))}
+                  className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl bg-white focus:outline-none focus:border-[#5B8DEF]"
+                >
+                  {(selectedClass?.divisions || []).map((d) => (
+                    <option key={d.id} value={d.id}>
+                      Section {d.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">Status</label>
+                <select
+                  value={isActive ? 'active' : 'inactive'}
+                  onChange={(e) => setIsActive(e.target.value === 'active')}
+                  className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl bg-white focus:outline-none focus:border-[#5B8DEF]"
+                >
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Admission Number
+                </label>
+                <input
+                  type="text"
+                  value={admissionNumber}
+                  onChange={(e) => setAdmissionNumber(e.target.value)}
+                  placeholder="ADM-2026-0051"
+                  className="w-full h-9 px-3 text-xs font-mono border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Admission Date
+                </label>
+                <input
+                  type="date"
+                  value={admissionDate}
+                  onChange={(e) => setAdmissionDate(e.target.value)}
+                  className="w-full h-9 px-3 text-xs font-mono border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                />
+              </div>
             </div>
           </div>
 
-          {/* OPTIONAL FIELDS */}
-          <div className="pt-2 border-t border-[#EDF2FC]">
-            <div className="text-xs font-semibold text-[#64748B] mb-2.5">
-              Optional Contact &amp; Profile Details
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* PARENT & CONTACT DETAILS */}
+          <div className="pt-3 border-t border-[#EDF2FC] space-y-2.5">
+            <div className="text-xs font-bold text-[#263247]">Parent &amp; Contact Details</div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-[11px] text-[#64748B] mb-1">Email</label>
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full h-8 px-2.5 text-xs border border-[#DCE5F5] rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#64748B] mb-1">Phone Number</label>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Father&apos;s Name
+                </label>
                 <input
                   type="text"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="w-full h-8 px-2.5 text-xs border border-[#DCE5F5] rounded-xl"
+                  value={fatherName}
+                  onChange={(e) => setFatherName(e.target.value)}
+                  placeholder="e.g., Rajesh Sharma"
+                  className="w-full h-9 px-3 text-xs border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
                 />
               </div>
+
               <div>
-                <label className="block text-[11px] text-[#64748B] mb-1">
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Mother&apos;s Name
+                </label>
+                <input
+                  type="text"
+                  value={motherName}
+                  onChange={(e) => setMotherName(e.target.value)}
+                  placeholder="e.g., Sunita Sharma"
+                  className="w-full h-9 px-3 text-xs border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
                   Parent / Guardian Name
                 </label>
                 <input
@@ -419,29 +538,109 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                     setGuardianName(e.target.value);
                     if (!consentBy) setConsentBy(e.target.value);
                   }}
-                  className="w-full h-8 px-2.5 text-xs border border-[#DCE5F5] rounded-xl"
+                  placeholder="Primary guardian"
+                  className="w-full h-9 px-3 text-xs border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
                 />
               </div>
+
               <div>
-                <label className="block text-[11px] text-[#64748B] mb-1">
-                  Parent / Guardian Mobile (for SMS alerts)
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Parent Mobile * (SMS)
+                </label>
+                <input
+                  type="tel"
+                  required
+                  value={guardianContact}
+                  onChange={(e) => setGuardianContact(e.target.value)}
+                  placeholder="+91 98765 43210"
+                  className="w-full h-9 px-3 text-xs font-mono border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  WhatsApp Number
+                </label>
+                <input
+                  type="tel"
+                  value={whatsappNumber}
+                  onChange={(e) => setWhatsappNumber(e.target.value)}
+                  placeholder="Same as parent if blank"
+                  className="w-full h-9 px-3 text-xs font-mono border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Alternate Mobile
+                </label>
+                <input
+                  type="tel"
+                  value={alternateMobile}
+                  onChange={(e) => setAlternateMobile(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full h-9 px-3 text-xs font-mono border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Emergency Contact
+                </label>
+                <input
+                  type="tel"
+                  value={emergencyContact}
+                  onChange={(e) => setEmergencyContact(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full h-9 px-3 text-xs font-mono border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Email Address
+                </label>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="student@school.edu"
+                  className="w-full h-9 px-3 text-xs border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Student Phone (Optional)
                 </label>
                 <input
                   type="text"
-                  value={guardianContact}
-                  onChange={(e) => setGuardianContact(e.target.value)}
-                  placeholder="e.g., +91 98100 20101"
-                  className="w-full h-8 px-2.5 text-xs font-mono border border-[#DCE5F5] rounded-xl"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  className="w-full h-9 px-3 text-xs font-mono border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
                 />
               </div>
+            </div>
+          </div>
+
+          {/* PERSONAL & ADDRESS DETAILS */}
+          <div className="pt-3 border-t border-[#EDF2FC] space-y-2.5">
+            <div className="text-xs font-bold text-[#263247]">
+              Personal &amp; Residential Details
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-[11px] text-[#64748B] mb-1">Admission Number</label>
-                <input
-                  type="text"
-                  value={admissionNumber}
-                  onChange={(e) => setAdmissionNumber(e.target.value)}
-                  className="w-full h-8 px-2.5 text-xs font-mono border border-[#DCE5F5] rounded-xl"
-                />
+                <label className="block text-[11px] text-[#64748B] mb-1">Gender</label>
+                <select
+                  value={gender}
+                  onChange={(e) => setGender(e.target.value)}
+                  className="w-full h-8 px-2.5 text-xs border border-[#DCE5F5] rounded-xl bg-white"
+                >
+                  <option value="">Select</option>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                  <option value="Other">Other</option>
+                </select>
               </div>
               <div>
                 <label className="block text-[11px] text-[#64748B] mb-1">Date of Birth</label>
@@ -449,19 +648,61 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   type="date"
                   value={dateOfBirth}
                   onChange={(e) => setDateOfBirth(e.target.value)}
-                  className="w-full h-8 px-2.5 text-xs border border-[#DCE5F5] rounded-xl"
+                  className="w-full h-8 px-2.5 text-xs font-mono border border-[#DCE5F5] rounded-xl"
                 />
               </div>
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] text-[#64748B] mb-1">Address</label>
+              <div>
+                <label className="block text-[11px] text-[#64748B] mb-1">Blood Group</label>
+                <select
+                  value={bloodGroup}
+                  onChange={(e) => setBloodGroup(e.target.value)}
+                  className="w-full h-8 px-2.5 text-xs border border-[#DCE5F5] rounded-xl bg-white"
+                >
+                  {BLOOD_GROUPS.map((bg) => (
+                    <option key={bg || 'none'} value={bg}>
+                      {bg || 'Optional'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block text-[11px] text-[#64748B] mb-1">Complete Address</label>
                 <input
                   type="text"
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
+                  placeholder="House/Flat No., Street, Locality"
                   className="w-full h-8 px-2.5 text-xs border border-[#DCE5F5] rounded-xl"
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div>
+                <label className="block text-[11px] text-[#64748B] mb-1">City</label>
+                <input
+                  type="text"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  className="w-full h-8 px-2.5 text-xs border border-[#DCE5F5] rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#64748B] mb-1">State</label>
+                <input
+                  type="text"
+                  value={stateName}
+                  onChange={(e) => setStateName(e.target.value)}
+                  className="w-full h-8 px-2.5 text-xs border border-[#DCE5F5] rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#64748B] mb-1">PIN Code</label>
+                <input
+                  type="text"
+                  value={pinCode}
+                  onChange={(e) => setPinCode(e.target.value)}
+                  className="w-full h-8 px-2.5 text-xs font-mono border border-[#DCE5F5] rounded-xl"
+                />
+              </div>
+              <div className="sm:col-span-3">
                 <label className="block text-[11px] text-[#64748B] mb-1">Additional Notes</label>
                 <input
                   type="text"

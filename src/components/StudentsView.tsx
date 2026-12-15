@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Download,
   Edit2,
+  Eye,
   GraduationCap,
   Plus,
   QrCode,
   Search,
   Trash2,
   Upload,
+  User,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { downloadCsv } from '../lib/exportUtils.ts';
@@ -33,6 +35,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [search, setSearch] = useState('');
   const [classIdFilter, setClassIdFilter] = useState('');
   const [divisionIdFilter, setDivisionIdFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'all'>('active');
   const [sortBy, setSortBy] = useState<'roll' | 'name'>('roll');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -57,6 +60,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       if (classIdFilter) params.set('classId', classIdFilter);
       if (divisionIdFilter) params.set('divisionId', divisionIdFilter);
       if (search) params.set('search', search);
+      params.set('status', statusFilter);
       params.set('sort', sortBy);
 
       const res = await apiRequest<{ students: StudentItem[] }>(
@@ -68,7 +72,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [classIdFilter, divisionIdFilter, search, sortBy]);
+  }, [classIdFilter, divisionIdFilter, search, statusFilter, sortBy]);
 
   useEffect(() => {
     loadStudents();
@@ -104,17 +108,57 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const handleExport = () => {
     downloadCsv(
       'datapilot_students.csv',
-      ['Student Code', 'Full Name', 'Roll Number', 'Class', 'Division', 'Email', 'Phone', 'Photo Registered', 'Record Type'],
+      [
+        'Student ID',
+        'Admission Number',
+        'Full Name',
+        'Roll Number',
+        'Class',
+        'Section',
+        'Gender',
+        'Date of Birth',
+        'Blood Group',
+        'Admission Date',
+        'Father Name',
+        'Mother Name',
+        'Parent/Guardian Name',
+        'Parent Mobile',
+        'WhatsApp Number',
+        'Alternate Mobile',
+        'Emergency Contact',
+        'Email',
+        'Address',
+        'City',
+        'State',
+        'PIN Code',
+        'Status',
+        'Photo Registered',
+      ],
       students.map((s) => [
         s.studentCode,
+        s.admissionNumber,
         s.fullName,
         s.rollNumber,
         s.className,
         s.divisionName,
-        s.email,
-        s.phone,
+        s.gender || '',
+        s.dateOfBirth || '',
+        s.bloodGroup || '',
+        s.admissionDate || '',
+        s.fatherName || '',
+        s.motherName || '',
+        s.guardianName || '',
+        s.guardianContact || '',
+        s.whatsappNumber || '',
+        s.alternateMobile || '',
+        s.emergencyContact || '',
+        s.email || '',
+        s.address || '',
+        s.city || '',
+        s.state || '',
+        s.pinCode || '',
+        s.isActive ? 'Active' : 'Inactive',
         s.hasPhoto ? 'Yes' : 'No',
-        s.isDemo ? 'Demo Sample' : 'Registered',
       ])
     );
   };
@@ -130,8 +174,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <h1 className="font-display text-xl font-bold text-[#263247]">Students</h1>
             <p className="text-xs text-[#64748B] mt-0.5">
               {isAdmin
-                ? 'Student directory, photo registration, QR passes, and CSV import/export.'
-                : 'Students enrolled in your assigned classes and divisions.'}
+                ? 'Student directory, profile photos, parent contact records, QR passes, and CSV import/export.'
+                : 'Students enrolled in your assigned classes and sections.'}
             </p>
           </div>
         </div>
@@ -180,13 +224,13 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
       {/* Search & Filters */}
       <div className="flex flex-wrap items-center gap-2.5">
-        <div className="relative flex-1 min-w-[200px]">
+        <div className="relative flex-1 min-w-[220px]">
           <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-2.5" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by name, roll number, or ID..."
+            placeholder="Search by name, roll no., student ID, admission no., or parent..."
             className="w-full h-9 pl-8 pr-3 text-xs border border-[#DCE5F5] rounded-xl bg-white focus:outline-none focus:border-[#5B8DEF]"
           />
         </div>
@@ -213,21 +257,31 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             onChange={(e) => setDivisionIdFilter(e.target.value)}
             className="h-9 px-3 text-xs border border-[#DCE5F5] rounded-xl bg-white text-[#263247]"
           >
-            <option value="">All Divisions</option>
+            <option value="">All Sections</option>
             {selectedClassObj.divisions.map((d) => (
               <option key={d.id} value={d.id}>
-                Division {d.name}
+                Section {d.name}
               </option>
             ))}
           </select>
         )}
 
         <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as 'active' | 'inactive' | 'all')}
+          className="h-9 px-3 text-xs border border-[#DCE5F5] rounded-xl bg-white text-[#263247]"
+        >
+          <option value="active">Active Students</option>
+          <option value="inactive">Inactive Students</option>
+          <option value="all">All Statuses</option>
+        </select>
+
+        <select
           value={sortBy}
           onChange={(e) => setSortBy(e.target.value as 'roll' | 'name')}
           className="h-9 px-3 text-xs border border-[#DCE5F5] rounded-xl bg-white text-[#263247]"
         >
-          <option value="roll">Sort by Roll Number</option>
+          <option value="roll">Sort by Class &amp; Roll</option>
           <option value="name">Sort by Name</option>
         </select>
       </div>
@@ -239,7 +293,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         ) : students.length === 0 ? (
           <div className="py-12 text-center text-xs text-[#64748B]">
             {isAdmin
-              ? 'No students found. Register a student or import from CSV.'
+              ? 'No students found for the selected filters. Register a student or import from CSV.'
               : 'No students found in your assigned classes.'}
           </div>
         ) : (
@@ -248,9 +302,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               <thead className="bg-[#F8FAFF] border-b border-[#E5ECF8] text-[#64748B]">
                 <tr>
                   <th className="text-left px-4 py-2.5 font-semibold">Student</th>
-                  <th className="text-left px-4 py-2.5 font-semibold">Roll No.</th>
-                  <th className="text-left px-4 py-2.5 font-semibold">Class &amp; Division</th>
-                  <th className="text-left px-4 py-2.5 font-semibold">Photo</th>
+                  <th className="text-left px-4 py-2.5 font-semibold">Roll &amp; Admission</th>
+                  <th className="text-left px-4 py-2.5 font-semibold">Class &amp; Section</th>
+                  <th className="text-left px-4 py-2.5 font-semibold">Parent &amp; WhatsApp</th>
+                  <th className="text-left px-4 py-2.5 font-semibold">Status</th>
                   <th className="text-left px-4 py-2.5 font-semibold">QR Pass</th>
                   <th className="text-right px-4 py-2.5 font-semibold">Actions</th>
                 </tr>
@@ -259,34 +314,91 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 {students.map((stu) => (
                   <tr key={stu.id} className="hover:bg-[#F8FAFF]/70 transition-colors">
                     <td className="px-4 py-2.5">
-                      <button
-                        type="button"
-                        onClick={() => setDetailStudentId(stu.id)}
-                        className="font-semibold text-[#263247] hover:text-[#5B8DEF] hover:underline text-left"
-                      >
-                        {stu.fullName}
-                      </button>
-                      <div className="text-[11px] font-mono text-[#94A3B8]">
-                        {stu.studentCode}
-                        {stu.isDemo ? ' · Demo Sample' : ''}
+                      <div className="flex items-center gap-3 min-w-[200px]">
+                        <button
+                          type="button"
+                          onClick={() => setDetailStudentId(stu.id)}
+                          className="w-10 h-10 rounded-full border border-[#DCE5F5] bg-[#EEF3FE] overflow-hidden flex items-center justify-center shrink-0"
+                          title={`View ${stu.fullName}`}
+                        >
+                          {stu.photoPreview ? (
+                            <img
+                              src={stu.photoPreview}
+                              alt={stu.fullName}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <User className="w-4 h-4 text-[#5B8DEF]" />
+                          )}
+                        </button>
+                        <div className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => setDetailStudentId(stu.id)}
+                            className="font-semibold text-[#263247] hover:text-[#5B8DEF] hover:underline text-left block truncate"
+                          >
+                            {stu.fullName}
+                          </button>
+                          <div className="text-[11px] font-mono text-[#64748B] truncate">
+                            {stu.studentCode}
+                            {stu.gender ? ` · ${stu.gender}` : ''}
+                          </div>
+                        </div>
                       </div>
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-[#263247]">{stu.rollNumber}</td>
-                    <td className="px-4 py-2.5 text-[#263247]">
-                      {stu.className} · Div {stu.divisionName}
+                    <td className="px-4 py-2.5">
+                      <div className="font-mono font-semibold text-[#263247]">
+                        Roll {stu.rollNumber}
+                      </div>
+                      <div className="text-[11px] font-mono text-[#64748B]">
+                        {stu.admissionNumber || '—'}
+                      </div>
+                    </td>
+                    <td className="px-4 py-2.5 text-[#263247] whitespace-nowrap">
+                      <span className="font-medium">{stu.className}</span>
+                      <span className="text-[#64748B]"> · Section {stu.divisionName}</span>
                     </td>
                     <td className="px-4 py-2.5">
-                      {stu.hasPhoto ? (
-                        <span className="font-medium text-[#379E85]">Registered</span>
-                      ) : (
-                        <span className="font-medium text-[#9F7A14]">Missing photo</span>
+                      <div className="text-[#263247] font-medium truncate max-w-[180px]">
+                        {stu.guardianName || stu.fatherName || '—'}
+                      </div>
+                      <div className="text-[11px] font-mono text-[#64748B]">
+                        {stu.guardianContact ? (
+                          <span>{stu.guardianContact}</span>
+                        ) : (
+                          <span className="text-[#9F7A14] font-sans">Missing mobile</span>
+                        )}
+                      </div>
+                      {stu.whatsappNumber && stu.whatsappNumber !== stu.guardianContact && (
+                        <div className="text-[10.5px] font-mono text-[#379E85]">
+                          WA: {stu.whatsappNumber}
+                        </div>
                       )}
+                    </td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium ${
+                          stu.isActive
+                            ? 'bg-[#55BFA5]/15 text-[#2F846F]'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {stu.isActive ? 'Active' : 'Inactive'}
+                      </span>
                     </td>
                     <td className="px-4 py-2.5 capitalize font-mono text-[#64748B]">
                       {stu.qrPassStatus}
                     </td>
-                    <td className="px-4 py-2.5 text-right">
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setDetailStudentId(stu.id)}
+                          title="View full profile"
+                          className="p-1.5 rounded-lg text-[#64748B] hover:text-[#263247] hover:bg-[#EEF3FE]"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleOpenQr(stu)}
@@ -328,6 +440,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         )}
       </div>
 
+      {!loading && students.length > 0 && (
+        <div className="text-[11px] text-[#64748B] px-1 tabular-nums">
+          Showing {students.length} student record{students.length === 1 ? '' : 's'}.
+        </div>
+      )}
+
       {showForm && (
         <StudentFormModal
           classes={classes}
@@ -345,7 +463,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           studentId={detailStudentId}
           isAdmin={isAdmin}
           onClose={() => setDetailStudentId(null)}
-          onUpdated={() => loadStudents()}
+          onUpdated={() => {
+            loadStudents();
+            onRefreshClasses();
+          }}
+          onEdit={(stuId) => {
+            const found = students.find((item) => item.id === stuId);
+            if (found) {
+              setDetailStudentId(null);
+              setEditStudent(found);
+              setShowForm(true);
+            }
+          }}
         />
       )}
 
@@ -363,7 +492,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       {qrStudent && (
         <QrPassModal
           title={qrStudent.student.fullName}
-          subtitle={`Roll ${qrStudent.student.rollNumber} · ${qrStudent.student.className} - ${qrStudent.student.divisionName}`}
+          subtitle={`Roll ${qrStudent.student.rollNumber} · ${qrStudent.student.className} - Section ${qrStudent.student.divisionName}`}
           tokenValue={qrStudent.tokenValue}
           status={qrStudent.status}
           studentId={qrStudent.student.id}

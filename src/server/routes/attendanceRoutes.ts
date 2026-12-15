@@ -36,7 +36,11 @@ import {
   validateImageDataUri,
   ValidationError,
 } from '../security/validation.ts';
-import { triggerAttendanceParentSms } from '../services/smsService.ts';
+import {
+  buildSmsOutcome,
+  maskParentPhoneNumber,
+  triggerAttendanceParentSms,
+} from '../services/smsService.ts';
 
 const router = Router();
 router.use(requireAuth);
@@ -221,9 +225,11 @@ router.get('/', async (req: AuthRequest, res) => {
       return {
         studentId: s.id,
         studentCode: s.studentCode,
+        admissionNumber: s.admissionNumber,
         fullName: s.fullName,
         rollNumber: s.rollNumber,
         divisionName: div.name,
+        contactVerified: s.contactVerified,
         isDemo: s.isDemo,
         hasPhoto: photoMap.has(s.id),
         photoPreview: photoMap.get(s.id) || null,
@@ -255,7 +261,8 @@ router.get('/', async (req: AuthRequest, res) => {
         (r) =>
           r.fullName.toLowerCase().includes(search) ||
           r.rollNumber.toLowerCase().includes(search) ||
-          r.studentCode.toLowerCase().includes(search)
+          r.studentCode.toLowerCase().includes(search) ||
+          (r.admissionNumber && r.admissionNumber.toLowerCase().includes(search))
       );
     }
 
@@ -443,7 +450,18 @@ router.post('/mark', requireRole('admin', 'teacher'), sensitiveMutationLimiter, 
       }
     }
 
-    res.json({ record: saved, smsNotification: smsDispatch?.notification || null });
+    res.json({
+      record: saved,
+      smsNotification: smsDispatch?.notification
+        ? {
+            ...smsDispatch.notification,
+            recipientPhone: smsDispatch.notification.recipientPhone
+              ? maskParentPhoneNumber(smsDispatch.notification.recipientPhone)
+              : '',
+          }
+        : null,
+      smsOutcome: buildSmsOutcome(smsDispatch),
+    });
   } catch (err) {
     if (err instanceof ValidationError) {
       return res.status(err.status).json({ error: err.message });
@@ -775,7 +793,7 @@ router.post('/qr/verify', requireRole('admin', 'teacher'), sensitiveMutationLimi
       });
     }
 
-    // Prevent duplicate attendance marking
+    // Route QR scan to Exit (Check-out) if student is checked in without checkOutTime, or block if already checked out
     const [existingAttendance] = await db
       .select()
       .from(attendanceRecords)
@@ -787,11 +805,13 @@ router.post('/qr/verify', requireRole('admin', 'teacher'), sensitiveMutationLimi
       )
       .limit(1);
 
-    if (existingAttendance && existingAttendance.status === 'present') {
+    if (existingAttendance && existingAttendance.status === 'present' && existingAttendance.checkOutTime) {
       return res.status(409).json({
-        error: `${stu.fullName} (Roll ${stu.rollNumber}) is already checked in for ${dateParam}.`,
+        error: `${stu.fullName} (Roll ${stu.rollNumber}) has already checked in and checked out for ${dateParam}.`,
         alreadyCheckedIn: true,
+        alreadyCheckedOut: true,
         checkInTime: existingAttendance.checkInTime,
+        checkOutTime: existingAttendance.checkOutTime,
       });
     }
 
@@ -805,6 +825,31 @@ router.post('/qr/verify', requireRole('admin', 'teacher'), sensitiveMutationLimi
       .from(studentPhotos)
       .where(eq(studentPhotos.studentId, stu.id))
       .limit(1);
+
+    if (existingAttendance && existingAttendance.status === 'present' && !existingAttendance.checkOutTime) {
+      await logActivity({
+        organizationId: authUser.organizationId,
+        userId: authUser.id,
+        userName: authUser.fullName,
+        action: 'QR pass scanned (Exit)',
+        entityType: 'qr_pass',
+        entityId: pass.id,
+        referenceText: `${stu.fullName} (Roll ${stu.rollNumber})`,
+        verificationMethod: 'QR Scan (Exit Check-out)',
+        result: 'Awaiting Exit Confirmation',
+      });
+
+      return res.json({
+        scanAction: 'check_out',
+        qrPassId: pass.id,
+        qrToken: rawToken,
+        attendanceDate: dateParam,
+        checkInTime: existingAttendance.checkInTime,
+        student: stu,
+        hasRegisteredPhoto: Boolean(photo),
+        registeredPhotoData: photo ? photo.imageData : null,
+      });
+    }
 
     await logActivity({
       organizationId: authUser.organizationId,
@@ -820,7 +865,9 @@ router.post('/qr/verify', requireRole('admin', 'teacher'), sensitiveMutationLimi
 
     // IMPORTANT: Never mark student present here! Return data for Step 3 (Live Photo Capture) & Step 4 (Side-by-Side Comparison).
     res.json({
+      scanAction: 'check_in',
       qrPassId: pass.id,
+      qrToken: rawToken,
       attendanceDate: dateParam,
       student: stu,
       hasRegisteredPhoto: Boolean(photo),
@@ -998,7 +1045,15 @@ router.post('/verify-photo', requireRole('admin', 'teacher'), sensitiveMutationL
       return res.json({
         status: 'present',
         record,
-        smsNotification: smsDispatch?.notification || null,
+        smsNotification: smsDispatch?.notification
+        ? {
+            ...smsDispatch.notification,
+            recipientPhone: smsDispatch.notification.recipientPhone
+              ? maskParentPhoneNumber(smsDispatch.notification.recipientPhone)
+              : '',
+          }
+        : null,
+        smsOutcome: buildSmsOutcome(smsDispatch),
       });
     } else {
       // Rejected: DO NOT mark present! Keep as not_checked_in
@@ -1203,7 +1258,19 @@ router.post('/manual-id-verify', requireRole('admin', 'teacher'), sensitiveMutat
       console.error('Manual ID check-in SMS dispatch failed:', smsErr);
     }
 
-    res.json({ status: 'present', record, smsNotification: smsDispatch?.notification || null });
+    res.json({
+      status: 'present',
+      record,
+      smsNotification: smsDispatch?.notification
+        ? {
+            ...smsDispatch.notification,
+            recipientPhone: smsDispatch.notification.recipientPhone
+              ? maskParentPhoneNumber(smsDispatch.notification.recipientPhone)
+              : '',
+          }
+        : null,
+      smsOutcome: buildSmsOutcome(smsDispatch),
+    });
   } catch (err) {
     if (err instanceof ValidationError) {
       return res.status(err.status).json({ error: err.message });
@@ -1258,6 +1325,10 @@ router.post('/checkout', requireRole('admin', 'teacher'), sensitiveMutationLimit
       if (!pass || pass.status !== 'active') {
         return res.status(404).json({ error: 'Invalid or revoked QR pass' });
       }
+      await db
+        .update(studentQrPasses)
+        .set({ lastScannedAt: new Date() })
+        .where(eq(studentQrPasses.id, pass.id));
       resolvedStudentId = pass.studentId;
     } else {
       resolvedStudentId = parsePositiveInt(studentId, 'studentId');
@@ -1367,7 +1438,15 @@ router.post('/checkout', requireRole('admin', 'teacher'), sensitiveMutationLimit
     res.json({
       status: 'checked_out',
       record: updatedRecord,
-      smsNotification: smsDispatch?.notification || null,
+      smsNotification: smsDispatch?.notification
+        ? {
+            ...smsDispatch.notification,
+            recipientPhone: smsDispatch.notification.recipientPhone
+              ? maskParentPhoneNumber(smsDispatch.notification.recipientPhone)
+              : '',
+          }
+        : null,
+      smsOutcome: buildSmsOutcome(smsDispatch),
     });
   } catch (err) {
     if (err instanceof ValidationError) {

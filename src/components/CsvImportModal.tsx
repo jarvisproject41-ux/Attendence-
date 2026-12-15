@@ -94,7 +94,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
               Import Students from CSV
             </h3>
             <p className="text-xs text-[#64748B] mt-0.5">
-              Expected columns: Student Name, Roll Number, Class, Division, Email, Phone.
+              Expected columns: Student Name, Roll Number, Admission Number, Class, Section, Father Name, Mother Name, Parent Mobile, WhatsApp Number, Email.
             </p>
           </div>
           <button
@@ -137,7 +137,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-[#263247] mb-1">
-                Default Division
+                Default Section
               </label>
               <select
                 value={divisionId}
@@ -146,7 +146,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
               >
                 {(selectedClass?.divisions || []).map((d) => (
                   <option key={d.id} value={d.id}>
-                    Division {d.name}
+                    Section {d.name}
                   </option>
                 ))}
               </select>
@@ -168,7 +168,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
             rows={4}
             value={csvText}
             onChange={(e) => handleTextChange(e.target.value)}
-            placeholder={`Student Name,Roll Number,Email,Phone\nSiddharth Rao,106,siddharth@school.edu,+91 98100 10106`}
+            placeholder={`Student Name,Roll Number,Admission Number,Parent Mobile,WhatsApp Number,Email\nSiddharth Rao,106,ADM-2026-0106,+919876543210,+919876543210,siddharth@school.edu`}
             className="w-full p-2.5 text-xs font-mono border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
           />
 
