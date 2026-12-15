@@ -12,11 +12,14 @@ interface AuthScreenProps {
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [hasAdmin, setHasAdmin] = useState<boolean>(true);
+  const [adminRegistrationCodeConfigured, setAdminRegistrationCodeConfigured] =
+    useState<boolean>(false);
   const [orgName, setOrgName] = useState('DataPilot Academy');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [regRole, setRegRole] = useState<'teacher' | 'student'>('student');
+  const [regRole, setRegRole] = useState<'admin' | 'teacher' | 'student'>('student');
+  const [adminCode, setAdminCode] = useState('');
   const [resetStage, setResetStage] = useState<'request' | 'confirm'>('request');
   const [resetCode, setResetCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -26,9 +29,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [info, setInfo] = useState<string | null>(null);
 
   useEffect(() => {
-    apiRequest<{ hasAdmin: boolean; organizationName: string }>('/api/auth/bootstrap-status')
+    apiRequest<{
+      hasAdmin: boolean;
+      adminRegistrationCodeConfigured?: boolean;
+      organizationName: string;
+    }>('/api/auth/bootstrap-status')
       .then((res) => {
         setHasAdmin(res.hasAdmin);
+        setAdminRegistrationCodeConfigured(Boolean(res.adminRegistrationCodeConfigured));
         if (res.organizationName) setOrgName(res.organizationName);
         if (!res.hasAdmin) {
           setMode('register');
@@ -79,6 +87,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           password,
           role: hasAdmin ? regRole : 'admin',
           organizationName: !hasAdmin ? orgName : undefined,
+          adminCode: hasAdmin && regRole === 'admin' ? adminCode : undefined,
         }),
       });
       if (!res?.user?.role || !res?.token) {
@@ -218,7 +227,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 : mode === 'register' && !hasAdmin
                   ? 'Register the initial Administrator account to initialize your school register.'
                   : mode === 'register'
-                    ? 'Sign up as a pre-approved Teacher or Student.'
+                    ? 'Sign up as an Admin, Teacher, or Student.'
                     : 'Request a reset code or confirm a code issued by your Administrator.'}
             </p>
           </div>
@@ -396,19 +405,48 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               </div>
 
               {hasAdmin && (
-                <div>
-                  <label className="block text-xs font-medium text-[#263247] mb-1">
-                    Account Role
-                  </label>
-                  <select
-                    value={regRole}
-                    onChange={(e) => setRegRole(e.target.value as 'teacher' | 'student')}
-                    className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl bg-white focus:outline-none focus:border-[#5B8DEF]"
-                  >
-                    <option value="student">Student</option>
-                    <option value="teacher">Teacher (pre-added by Admin)</option>
-                  </select>
-                </div>
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-[#263247] mb-1">
+                      Account Role
+                    </label>
+                    <select
+                      value={regRole}
+                      onChange={(e) =>
+                        setRegRole(e.target.value as 'admin' | 'teacher' | 'student')
+                      }
+                      className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl bg-white focus:outline-none focus:border-[#5B8DEF]"
+                    >
+                      <option value="student">Student</option>
+                      <option value="teacher">Teacher</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                  </div>
+
+                  {regRole === 'admin' && (
+                    <div>
+                      <label className="block text-xs font-medium text-[#263247] mb-1">
+                        Admin Registration Code
+                      </label>
+                      <div className="relative">
+                        <KeyRound className="w-4 h-4 text-[#94A3B8] absolute left-3 top-2.5" />
+                        <input
+                          type="password"
+                          required
+                          value={adminCode}
+                          onChange={(e) => setAdminCode(e.target.value)}
+                          placeholder="Enter Admin registration code"
+                          className="w-full h-9 pl-9 pr-3 text-sm border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                        />
+                      </div>
+                      {!adminRegistrationCodeConfigured && (
+                        <p className="text-[11px] text-[#64748B] mt-1 leading-snug">
+                          Requires ADMIN_REGISTRATION_CODE to be configured on the server.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
 
               <div>

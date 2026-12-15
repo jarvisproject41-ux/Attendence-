@@ -24,7 +24,7 @@ import {
   verifyPassword,
 } from '../auth.ts';
 import { seedDemoDataset } from '../demoSeed.ts';
-import { createNotification, logActivity } from '../helpers.ts';
+import { createNotification, generateCode, logActivity } from '../helpers.ts';
 import { verifyFirebaseTokenSafely } from '../security/firebaseGuard.ts';
 import {
   buildLockoutKey,
@@ -40,6 +40,7 @@ import {
 import { recordSecurityEvent } from '../security/securityEvents.ts';
 import {
   parseEmail,
+  parseEnum,
   parseRequiredText,
   sanitizeText,
   ValidationError,
@@ -157,6 +158,7 @@ router.get('/bootstrap-status', async (_req, res) => {
       .where(eq(userProfiles.role, 'admin'));
     res.json({
       hasAdmin: Number(adminCount) > 0,
+      adminRegistrationCodeConfigured: Boolean(process.env.ADMIN_REGISTRATION_CODE?.trim()),
       organizationName: org.name,
       academicYear: org.academicYear,
     });
@@ -168,10 +170,21 @@ router.get('/bootstrap-status', async (_req, res) => {
 
 router.post('/register', authSensitiveLimiter, async (req, res) => {
   try {
-    const { email, password, fullName, role: requestedRole, organizationName } = req.body || {};
+    const {
+      email,
+      password,
+      fullName,
+      role: requestedRole,
+      organizationName,
+      adminCode,
+    } = req.body || {};
     const normalizedEmail = parseEmail(email, true);
     const cleanName = parseRequiredText(fullName, 'Full name', 120);
     const validPassword = validatePasswordStrength(password, 'Password');
+    const parsedRole =
+      requestedRole !== undefined && requestedRole !== null && requestedRole !== ''
+        ? parseEnum(requestedRole, ['admin', 'teacher', 'student'] as const, 'role')
+        : 'student';
 
     const existing = await db
       .select()
@@ -192,6 +205,8 @@ router.post('/register', authSensitiveLimiter, async (req, res) => {
 
     const isFirstAdmin = Number(adminCount) === 0;
     let assignedRole: 'admin' | 'teacher' | 'student' = 'student';
+    let existingTeacherId: number | null = null;
+
     if (isFirstAdmin) {
       assignedRole = 'admin';
       const cleanOrgName = sanitizeText(organizationName, 140);
@@ -201,21 +216,66 @@ router.post('/register', authSensitiveLimiter, async (req, res) => {
           .set({ name: cleanOrgName, updatedAt: new Date() })
           .where(eq(organizations.id, org.id));
       }
-    } else {
-      if (requestedRole === 'admin') {
+    } else if (parsedRole === 'admin') {
+      const adminRegLockoutKey = `admin_reg:${buildLockoutKey(normalizedEmail, req)}`;
+      const lockout = await checkLoginLockout(adminRegLockoutKey);
+      if (lockout.locked) {
+        const waitMinutes = Math.max(1, Math.ceil(lockout.retryAfterSeconds / 60));
+        res.setHeader('Retry-After', String(lockout.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Too many failed Admin registration attempts. Please wait ${waitMinutes} minute(s) before trying again.`,
+          retryAfterSeconds: lockout.retryAfterSeconds,
+        });
+      }
+
+      const configuredAdminCode = process.env.ADMIN_REGISTRATION_CODE?.trim() || '';
+      if (!configuredAdminCode) {
         await recordSecurityEvent({
           organizationId: org.id,
           email: normalizedEmail,
           eventType: 'privilege_escalation_attempt',
           severity: 'warning',
           req,
-          details: { requestedRole: 'admin' },
+          details: { requestedRole: 'admin', reason: 'admin_registration_code_not_configured' },
         });
         return res.status(403).json({
-          error: 'Administrator accounts cannot be created via public registration.',
+          error:
+            'Additional Admin registration is disabled until ADMIN_REGISTRATION_CODE is configured on the server.',
         });
       }
 
+      const providedCode = typeof adminCode === 'string' ? adminCode.trim() : '';
+      const expectedBuf = Buffer.from(sha256(configuredAdminCode), 'hex');
+      const providedBuf = Buffer.from(sha256(providedCode), 'hex');
+      const codeMatches =
+        providedCode.length > 0 &&
+        expectedBuf.length === providedBuf.length &&
+        crypto.timingSafeEqual(expectedBuf, providedBuf);
+
+      if (!codeMatches) {
+        await recordFailedLoginAttempt({
+          identifierKey: adminRegLockoutKey,
+          email: normalizedEmail,
+          organizationId: org.id,
+          req,
+          reason: 'invalid_admin_registration_code',
+        });
+        await recordSecurityEvent({
+          organizationId: org.id,
+          email: normalizedEmail,
+          eventType: 'privilege_escalation_attempt',
+          severity: 'warning',
+          req,
+          details: { requestedRole: 'admin', reason: 'invalid_admin_registration_code' },
+        });
+        return res.status(403).json({
+          error: 'Valid Admin registration code is required to create an Administrator account.',
+        });
+      }
+
+      await clearLoginAttempts(adminRegLockoutKey);
+      assignedRole = 'admin';
+    } else if (parsedRole === 'teacher') {
       const [teacherRow] = await db
         .select()
         .from(teachers)
@@ -228,14 +288,11 @@ router.post('/register', authSensitiveLimiter, async (req, res) => {
             error: 'This teacher account is deactivated. Please contact your Administrator.',
           });
         }
-        assignedRole = 'teacher';
-      } else if (requestedRole === 'teacher') {
-        return res.status(403).json({
-          error: 'Teacher registration requires your email to be added by an Administrator first.',
-        });
-      } else {
-        assignedRole = 'student';
+        existingTeacherId = teacherRow.id;
       }
+      assignedRole = 'teacher';
+    } else {
+      assignedRole = 'student';
     }
 
     const { hash, salt } = hashPassword(validPassword);
@@ -266,10 +323,26 @@ router.post('/register', authSensitiveLimiter, async (req, res) => {
       .onConflictDoNothing();
 
     if (assignedRole === 'teacher') {
-      await db
-        .update(teachers)
-        .set({ userId: created.id })
-        .where(eq(teachers.email, normalizedEmail));
+      if (existingTeacherId) {
+        await db
+          .update(teachers)
+          .set({ userId: created.id, updatedAt: new Date() })
+          .where(eq(teachers.id, existingTeacherId));
+      } else {
+        await db.insert(teachers).values({
+          organizationId: org.id,
+          userId: created.id,
+          teacherCode: generateCode('TCH'),
+          fullName: cleanName,
+          email: normalizedEmail,
+          subjectsList: [],
+          canMarkAttendance: true,
+          canScanQr: true,
+          canManualVerify: true,
+          isActive: true,
+          isDemo: false,
+        });
+      }
     } else if (assignedRole === 'student') {
       await db
         .update(students)
