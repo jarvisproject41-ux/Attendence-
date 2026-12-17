@@ -707,6 +707,110 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9A-Fa-f]{6}$');
+    }
+
+    function isOptSafeBrandingImageDataUri(data, field, maxLen) {
+      return !(field in data) || (
+        data[field] is string
+        && data[field].size() <= maxLen
+        && (
+          data[field].size() == 0
+          || (data[field].size() > 22 && data[field][0:22] == 'data:image/png;base64,')
+          || (data[field].size() > 23 && data[field][0:23] == 'data:image/jpeg;base64,')
+          || (data[field].size() > 23 && data[field][0:23] == 'data:image/webp;base64,')
+        )
+      );
+    }
+
+    function isValidBrandingSettings(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'websiteName', 'instituteName', 'shortName', 'browserTabTitle', 'logoMimeType', 'logoStoragePath', 'faviconMimeType', 'faviconStoragePath', 'primaryColor', 'secondaryColor', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'websiteName', 'instituteName', 'shortName', 'browserTabTitle', 'logoData', 'logoMimeType', 'logoStoragePath', 'faviconData', 'faviconMimeType', 'faviconStoragePath', 'primaryColor', 'secondaryColor', 'updatedByUserId', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isStr(data.websiteName, 1, 100)
+        && isStr(data.instituteName, 1, 140)
+        && isStr(data.shortName, 1, 30)
+        && isStr(data.browserTabTitle, 1, 120)
+        && isOptSafeBrandingImageDataUri(data, 'logoData', 420000)
+        && isStr(data.logoMimeType, 0, 60)
+        && isStr(data.logoStoragePath, 0, 512)
+        && isOptSafeBrandingImageDataUri(data, 'faviconData', 100000)
+        && isStr(data.faviconMimeType, 0, 60)
+        && isStr(data.faviconStoragePath, 0, 512)
+        && isHexColor(data.primaryColor)
+        && isHexColor(data.secondaryColor)
+        && isOptInt(data, 'updatedByUserId')
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessageConversation(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'staffUserId', 'staffRole', 'studentId', 'lastMessagePreview', 'lastMessageAtMs', 'lastSenderRole', 'unreadForStaff', 'unreadForStudent', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'staffUserId', 'staffRole', 'studentId', 'lastMessagePreview', 'lastMessageAtMs', 'lastSenderRole', 'unreadForStaff', 'unreadForStudent', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.staffUserId)
+        && data.staffRole in ['admin', 'teacher']
+        && isPosInt(data.studentId)
+        && isStr(data.lastMessagePreview, 0, 200)
+        && isNonNegInt(data.lastMessageAtMs)
+        && data.lastSenderRole in ['', 'admin', 'teacher', 'student']
+        && isNonNegInt(data.unreadForStaff)
+        && isNonNegInt(data.unreadForStudent)
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBulkMessageGroup(data) {
+      return data.keys().hasAll(['id', 'groupUid', 'organizationId', 'senderUserId', 'senderRole', 'scopeType', 'targetLabel', 'content', 'totalRecipients', 'sentCount', 'failedCount', 'status', 'idempotencyKey', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'groupUid', 'organizationId', 'senderUserId', 'senderRole', 'scopeType', 'classId', 'divisionId', 'targetLabel', 'content', 'totalRecipients', 'sentCount', 'failedCount', 'status', 'idempotencyKey', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isValidId(data.groupUid)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.senderUserId)
+        && data.senderRole in ['admin', 'teacher']
+        && data.scopeType in ['class', 'all_students']
+        && isOptInt(data, 'classId')
+        && isOptInt(data, 'divisionId')
+        && isStr(data.targetLabel, 0, 180)
+        && isStr(data.content, 0, 2000)
+        && isNonNegInt(data.totalRecipients)
+        && isNonNegInt(data.sentCount)
+        && isNonNegInt(data.failedCount)
+        && data.status in ['pending', 'sending', 'completed', 'partial', 'failed']
+        && isStr(data.idempotencyKey, 1, 128)
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInternalMessage(data) {
+      return data.keys().hasAll(['id', 'messageUid', 'organizationId', 'conversationId', 'senderUserId', 'senderRole', 'recipientStudentId', 'content', 'deliveryStatus', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'messageUid', 'organizationId', 'conversationId', 'senderUserId', 'senderRole', 'recipientStudentId', 'content', 'deliveryStatus', 'bulkGroupId', 'clientRequestId', 'readAtMs', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isValidId(data.messageUid)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.conversationId)
+        && isPosInt(data.senderUserId)
+        && data.senderRole in ['admin', 'teacher', 'student']
+        && isPosInt(data.recipientStudentId)
+        && isStr(data.content, 1, 2000)
+        && data.deliveryStatus in ['sent', 'delivered', 'read', 'failed']
+        && isOptInt(data, 'bulkGroupId')
+        && isOptStr(data, 'clientRequestId', 128)
+        && isOptInt(data, 'readAtMs')
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // Top-Level Collections
     // =========================================================================
@@ -1294,6 +1398,114 @@ service cloud.firestore {
             (isOrgTeacher(orgId) && existing().status in ['pending', 'sending'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'providerMessageId', 'providerResponse', 'errorMessage', 'attemptCount', 'claimedAtMs', 'sentAtMs', 'deliveredAtMs', 'sourceUpdatedAtMs', 'updatedAt']))
           );
         allow delete: if isVerified() && isNumericId(orgId) && isNumericId(notifId) && isAdmin();
+      }
+
+      match /brandingSettings/{settingId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(settingId) && orgExists(orgId) && (
+          isAdmin() || isActiveMemberOfOrg(orgId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isActiveMemberOfOrg(orgId) && resource.data.organizationId == memberDoc().organizationId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(settingId)
+          && isValidBrandingSettings(incoming())
+          && string(incoming().id) == settingId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidBrandingSettings(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(settingId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['websiteName', 'instituteName', 'shortName', 'browserTabTitle', 'logoData', 'logoMimeType', 'logoStoragePath', 'faviconData', 'faviconMimeType', 'faviconStoragePath', 'primaryColor', 'secondaryColor', 'updatedByUserId', 'sourceUpdatedAtMs', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(settingId) && isAdmin();
+      }
+
+      match /messageConversations/{conversationId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(conversationId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && resource != null && resource.data.staffUserId == memberDoc().userId)
+          || (isOrgStudent(orgId) && resource != null && resource.data.studentId == memberDoc().studentId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && resource.data.staffUserId == memberDoc().userId)
+          || (isOrgStudent(orgId) && resource.data.studentId == memberDoc().studentId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(conversationId)
+          && isValidMessageConversation(incoming())
+          && string(incoming().id) == conversationId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && orgExistsAfter(orgId) && (
+            isAdmin()
+            || (isOrgTeacher(orgId) && incoming().staffUserId == memberDoc().userId && incoming().staffRole == 'teacher')
+          );
+        allow update: if isValidMessageConversation(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(conversationId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().staffUserId == existing().staffUserId && incoming().staffRole == existing().staffRole && incoming().studentId == existing().studentId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessagePreview', 'lastMessageAtMs', 'lastSenderRole', 'unreadForStaff', 'unreadForStudent', 'sourceUpdatedAtMs', 'updatedAt']) && (
+            isAdmin()
+            || (isOrgTeacher(orgId) && existing().staffUserId == memberDoc().userId)
+            || (isOrgStudent(orgId) && existing().studentId == memberDoc().studentId)
+          );
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(conversationId) && isAdmin();
+      }
+
+      match /bulkMessageGroups/{groupId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(groupId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && resource != null && resource.data.senderUserId == memberDoc().userId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && resource.data.senderUserId == memberDoc().userId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(groupId)
+          && isValidBulkMessageGroup(incoming())
+          && string(incoming().id) == groupId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && orgExistsAfter(orgId) && (
+            isAdmin()
+            || (isOrgTeacher(orgId) && incoming().senderUserId == memberDoc().userId && incoming().senderRole == 'teacher')
+          );
+        allow update: if isValidBulkMessageGroup(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(groupId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().senderUserId == existing().senderUserId && incoming().groupUid == existing().groupUid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['sentCount', 'failedCount', 'status', 'sourceUpdatedAtMs', 'updatedAt']) && (
+            isAdmin()
+            || (isOrgTeacher(orgId) && existing().senderUserId == memberDoc().userId)
+          );
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(groupId) && isAdmin();
+      }
+
+      match /internalMessages/{messageId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(messageId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && resource != null && (
+            resource.data.senderUserId == memberDoc().userId
+            || get(/databases/$(database)/documents/organizations/$(orgId)/messageConversations/$(string(resource.data.conversationId))).data.staffUserId == memberDoc().userId
+          ))
+          || (isOrgStudent(orgId) && resource != null && resource.data.recipientStudentId == memberDoc().studentId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && resource.data.senderUserId == memberDoc().userId)
+          || (isOrgStudent(orgId) && resource.data.recipientStudentId == memberDoc().studentId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(messageId)
+          && isValidInternalMessage(incoming())
+          && string(incoming().id) == messageId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && orgExistsAfter(orgId) && (
+            isAdmin()
+            || (isOrgTeacher(orgId) && incoming().senderUserId == memberDoc().userId && incoming().senderRole == 'teacher')
+            || (isOrgStudent(orgId) && incoming().senderUserId == memberDoc().userId && incoming().senderRole == 'student' && incoming().recipientStudentId == memberDoc().studentId && !('bulkGroupId' in incoming()))
+          );
+        allow update: if isValidInternalMessage(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(messageId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().conversationId == existing().conversationId && incoming().senderUserId == existing().senderUserId
+          && incoming().recipientStudentId == existing().recipientStudentId && incoming().content == existing().content
+          && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'readAtMs', 'updatedAt']) && (
+            isAdmin()
+            || (isOrgTeacher(orgId) && get(/databases/$(database)/documents/organizations/$(orgId)/messageConversations/$(string(existing().conversationId))).data.staffUserId == memberDoc().userId)
+            || (isOrgStudent(orgId) && existing().recipientStudentId == memberDoc().studentId)
+          );
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(messageId) && isAdmin();
       }
     }
   }

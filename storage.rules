@@ -1,6 +1,6 @@
 rules_version = '2';
 
-// Hardened Firebase Storage rules for DataPilot student portraits and live verification captures.
+// Hardened Firebase Storage rules for student portraits, live verification captures, and school branding assets.
 // NOTE: Publish these rules in Firebase Console -> Storage -> Rules after enabling Firebase Storage.
 service firebase.storage {
   match /b/{bucket}/o {
@@ -52,6 +52,19 @@ service firebase.storage {
         && fileName.matches('^live_[a-zA-Z0-9_\\-]+\\.(jpg|jpeg|png|webp)$')
         && isAllowedImage();
       allow delete: if isBootstrappedAdmin() && isValidNumericId(orgId) && isValidNumericId(verifId);
+    }
+
+    // Admin-managed school logo and favicon assets (PNG/JPEG/WEBP only, no SVG)
+    match /organizations/{orgId}/branding/{fileName} {
+      allow read: if isVerified() && isValidNumericId(orgId);
+      allow write: if isBootstrappedAdmin()
+        && isValidNumericId(orgId)
+        && fileName.matches('^org_[0-9]+_(logo|favicon)_[a-f0-9]{16,32}\\.(png|jpg|webp)$')
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 1024 * 1024
+        && request.resource.contentType.matches('^image/(jpeg|png|webp)$');
+      allow delete: if isBootstrappedAdmin() && isValidNumericId(orgId);
     }
   }
 }

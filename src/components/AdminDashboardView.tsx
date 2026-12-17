@@ -7,12 +7,15 @@ import {
   Clock,
   FolderKanban,
   GraduationCap,
+  MessageSquare,
+  Palette,
   QrCode,
   UserCheck,
   UserPlus,
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { BrandMark, displayInstituteName, useBranding } from '../lib/branding.tsx';
 import type { ActivityLogItem, AuthUser, OrganizationInfo } from '../types.ts';
 import { SmsManagementSection } from './SmsManagementSection.tsx';
 
@@ -58,6 +61,9 @@ interface AdminDashboardData {
 interface AdminDashboardViewProps {
   user: AuthUser;
   organization: OrganizationInfo | null;
+  unreadMessages?: number;
+  onOpenMessages?: () => void;
+  onOpenBranding?: () => void;
   onOpenAttendance: (classId: number, divisionId: number, autoOpenScanner?: boolean) => void;
   onNavigate: (tab: 'classes' | 'students' | 'teachers' | 'reports' | 'schedule' | 'logs') => void;
 }
@@ -65,9 +71,13 @@ interface AdminDashboardViewProps {
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   user,
   organization,
+  unreadMessages = 0,
+  onOpenMessages,
+  onOpenBranding,
   onOpenAttendance,
   onNavigate,
 }) => {
+  const { branding } = useBranding();
   const [data, setData] = useState<AdminDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -114,22 +124,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {/* Header Banner */}
       <div className="dp-card p-5 sm:p-6 bg-gradient-to-r from-white via-white to-[#A78BFA]/10">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="text-xs font-semibold text-[#5B8DEF]">
-              {organization?.name || 'DataPilot'} · Academic Year{' '}
-              {organization?.academicYear || '2026-2027'}
+          <div className="flex items-start gap-3.5 min-w-0">
+            <BrandMark size="lg" className="mt-0.5" />
+            <div className="space-y-1 min-w-0">
+              <div className="text-xs font-semibold text-[#5B8DEF] truncate">
+                {displayInstituteName(organization?.name, branding)} · Academic Year{' '}
+                {organization?.academicYear || '2026-2027'}
+              </div>
+              <h1 className="font-display text-2xl font-bold text-[#263247] tracking-tight">
+                Hello, {user.fullName}
+              </h1>
+              <p className="text-xs text-[#64748B]">
+                {new Date().toLocaleDateString('en-US', {
+                  weekday: 'long',
+                  month: 'long',
+                  day: 'numeric',
+                })}{' '}
+                · Live school attendance &amp; verification overview
+              </p>
             </div>
-            <h1 className="font-display text-2xl font-bold text-[#263247] tracking-tight">
-              Hello, {user.fullName}
-            </h1>
-            <p className="text-xs text-[#64748B]">
-              {new Date().toLocaleDateString('en-US', {
-                weekday: 'long',
-                month: 'long',
-                day: 'numeric',
-              })}{' '}
-              · Live school attendance &amp; verification overview
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -153,6 +166,31 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <GraduationCap className="w-4 h-4" />
               <span>Manage Students</span>
             </button>
+            {onOpenMessages && (
+              <button
+                type="button"
+                onClick={onOpenMessages}
+                className="h-10 px-3.5 rounded-xl border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] text-[#263247] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+              >
+                <MessageSquare className="w-4 h-4 text-[#5B8DEF]" />
+                <span>Messages</span>
+                {unreadMessages > 0 && (
+                  <span className="font-mono text-[10.5px] px-1.5 py-0.2 rounded-md bg-[#5B8DEF] text-white font-bold tabular-nums">
+                    {unreadMessages}
+                  </span>
+                )}
+              </button>
+            )}
+            {onOpenBranding && (
+              <button
+                type="button"
+                onClick={onOpenBranding}
+                className="h-10 px-3.5 rounded-xl border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] text-[#263247] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Palette className="w-4 h-4 text-[#5B8DEF]" />
+                <span>Branding Settings</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onNavigate('teachers')}

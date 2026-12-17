@@ -4,13 +4,14 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { Bell, Check, ChevronDown, HelpCircle, Menu } from 'lucide-react';
+import { Bell, ChevronDown, HelpCircle, Menu, MessageSquare } from 'lucide-react';
 import { ActivityLogsView } from './components/ActivityLogsView.tsx';
 import { AdminDashboardView } from './components/AdminDashboardView.tsx';
 import { AttendanceRegister } from './components/AttendanceRegister.tsx';
 import { AuthScreen } from './components/AuthScreen.tsx';
 import { ClassesView } from './components/ClassesView.tsx';
 import { GoogleSheetsView } from './components/GoogleSheetsView.tsx';
+import { MessagesView } from './components/MessagesView.tsx';
 import { NotificationsView } from './components/NotificationsView.tsx';
 import { ProfileView } from './components/ProfileView.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
@@ -22,6 +23,7 @@ import { StudentsView } from './components/StudentsView.tsx';
 import { TeacherDashboardView } from './components/TeacherDashboardView.tsx';
 import { TeachersView } from './components/TeachersView.tsx';
 import { ApiError, apiRequest, setMemorySessionToken } from './lib/api.ts';
+import { BrandMark, displayInstituteName, useBranding } from './lib/branding.tsx';
 import { firebaseSignOut, initFirebaseAuthListener } from './lib/firebase.ts';
 import type {
   AuthUser,
@@ -37,6 +39,7 @@ function defaultTabForRole(role: AuthUser['role']): NavTab {
 }
 
 export default function App() {
+  const { branding, refreshBranding } = useBranding();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [organization, setOrganization] = useState<OrganizationInfo | null>(null);
   const [bootstrapping, setBootstrapping] = useState(true);
@@ -48,10 +51,23 @@ export default function App() {
   const [teachers, setTeachers] = useState<TeacherItem[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [unreadMessages, setUnreadMessages] = useState(0);
+  const [messageTargetStudentId, setMessageTargetStudentId] = useState<number | null>(null);
 
   const [selectedClassId, setSelectedClassId] = useState<number | null>(null);
   const [selectedDivisionId, setSelectedDivisionId] = useState<number | null>(null);
   const [autoOpenScanner, setAutoOpenScanner] = useState(false);
+
+  const refreshUnreadMessages = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ unreadCount: number }>('/api/messages/unread-count');
+      if (typeof res?.unreadCount === 'number') {
+        setUnreadMessages(res.unreadCount);
+      }
+    } catch {
+      // ignore transient polling errors
+    }
+  }, []);
 
   const loadWorkspaceData = useCallback(async (currentUser: AuthUser) => {
     try {
@@ -65,6 +81,7 @@ export default function App() {
       setClasses(clsRes.classes);
       setNotifications(notifRes.notifications);
       setUnreadCount(notifRes.unreadCount);
+      void refreshUnreadMessages();
 
       setSelectedClassId((prevCls) => {
         const matchedCls = clsRes.classes.find((c) => c.id === prevCls) || clsRes.classes[0];
@@ -94,7 +111,7 @@ export default function App() {
       }
       console.error('Failed to load workspace data:', err);
     }
-  }, []);
+  }, [refreshUnreadMessages]);
 
   const restoreSession = useCallback(async (): Promise<AuthUser | null> => {
     try {
@@ -141,6 +158,7 @@ export default function App() {
             setUser(me.user);
             setOrganization(me.organization);
             setActiveTab(defaultTabForRole(me.user.role));
+            void refreshBranding();
             await loadWorkspaceData(me.user);
           } catch {
             // ignore silent Google restoration failure
@@ -158,7 +176,25 @@ export default function App() {
       active = false;
       if (unsubscribeFirebase) unsubscribeFirebase();
     };
-  }, [restoreSession, loadWorkspaceData]);
+  }, [restoreSession, loadWorkspaceData, refreshBranding]);
+
+  useEffect(() => {
+    if (!user) return;
+    const poll = () => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        void refreshUnreadMessages();
+      }
+    };
+    const timer = window.setInterval(poll, 12000);
+    const onVisibility = () => {
+      if (!document.hidden) void refreshUnreadMessages();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [user, refreshUnreadMessages]);
 
   const handleAuthenticated = async (authedUser: AuthUser) => {
     if (!authedUser || !authedUser.role) return;
@@ -172,12 +208,14 @@ export default function App() {
         setUser(me.user);
         setOrganization(me.organization);
         setActiveTab(defaultTabForRole(me.user.role));
+        void refreshBranding();
         await loadWorkspaceData(me.user);
         return;
       }
     } catch {
       // fall through to authedUser
     }
+    void refreshBranding();
     await loadWorkspaceData(authedUser);
   };
 
@@ -199,17 +237,36 @@ export default function App() {
     setTeachers([]);
     setNotifications([]);
     setUnreadCount(0);
+    setUnreadMessages(0);
+    setMessageTargetStudentId(null);
     setSelectedClassId(null);
     setSelectedDivisionId(null);
     setAutoOpenScanner(false);
     setActiveTab('attendance');
+    void refreshBranding();
   };
 
+  const handleMessageStudent = useCallback((studentId: number) => {
+    setMessageTargetStudentId(studentId);
+    setActiveTab('messages');
+  }, []);
+
+  const handleOpenBranding = useCallback(() => {
+    setActiveTab('settings');
+    window.setTimeout(() => {
+      document.getElementById('branding-settings')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    }, 60);
+  }, []);
+
   const handleRefreshWorkspace = useCallback(() => {
+    void refreshBranding();
     if (user) {
       loadWorkspaceData(user);
     }
-  }, [user, loadWorkspaceData]);
+  }, [user, loadWorkspaceData, refreshBranding]);
 
   const handleOpenAttendanceFor = (
     classId: number,
@@ -226,10 +283,8 @@ export default function App() {
     return (
       <div className="min-h-screen bg-[#F8FAFF] flex items-center justify-center">
         <div className="dp-card px-5 py-3 flex items-center gap-2.5 text-sm text-[#64748B]">
-          <div className="w-7 h-7 rounded-lg bg-[#5B8DEF] flex items-center justify-center text-white shadow-xs">
-            <Check className="w-4 h-4 stroke-[2.5]" />
-          </div>
-          <span className="font-display font-bold text-[#263247]">DataPilot</span>
+          <BrandMark size="sm" />
+          <span className="font-display font-bold text-[#263247]">{branding.websiteName}</span>
         </div>
       </div>
     );
@@ -247,6 +302,7 @@ export default function App() {
         user={user}
         activeTab={activeTab}
         unreadNotifications={unreadCount}
+        unreadMessages={unreadMessages}
         isOpenMobile={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onSelectTab={setActiveTab}
@@ -264,15 +320,15 @@ export default function App() {
             >
               <Menu className="w-4 h-4" />
             </button>
-            <div className="flex items-center gap-2 lg:hidden">
-              <div className="w-6 h-6 rounded-lg bg-[#5B8DEF] flex items-center justify-center text-white">
-                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-              </div>
-              <span className="font-display font-bold text-sm text-[#263247]">DataPilot</span>
+            <div className="flex items-center gap-2 lg:hidden min-w-0">
+              <BrandMark size="sm" />
+              <span className="font-display font-bold text-sm text-[#263247] truncate">
+                {branding.websiteName}
+              </span>
             </div>
             <span className="hidden lg:inline text-xs text-[#64748B] truncate">
               <strong className="font-semibold text-[#263247]">
-                {organization?.name || 'DataPilot'}
+                {displayInstituteName(organization?.name, branding)}
               </strong>{' '}
               · {organization?.academicYear || ''}
             </span>
@@ -320,6 +376,21 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => setActiveTab('messages')}
+              className="relative w-8 h-8 rounded-xl border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] flex items-center justify-center text-[#263247] transition-colors"
+              aria-label={user.role === 'student' ? 'My Messages' : 'Messages'}
+              title={user.role === 'student' ? 'My Messages' : 'Messages'}
+            >
+              <MessageSquare className="w-4 h-4 text-[#5B8DEF]" />
+              {unreadMessages > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#5B8DEF] text-white text-[10px] font-bold font-mono flex items-center justify-center shadow-xs tabular-nums">
+                  {unreadMessages}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab('notifications')}
               className="relative w-8 h-8 rounded-xl border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] flex items-center justify-center text-[#263247] transition-colors"
               aria-label="Notifications"
@@ -348,6 +419,9 @@ export default function App() {
             <AdminDashboardView
               user={user}
               organization={organization}
+              unreadMessages={unreadMessages}
+              onOpenMessages={() => setActiveTab('messages')}
+              onOpenBranding={handleOpenBranding}
               onOpenAttendance={handleOpenAttendanceFor}
               onNavigate={(tab) => setActiveTab(tab)}
             />
@@ -356,6 +430,8 @@ export default function App() {
           {activeTab === 'dashboard' && user.role === 'teacher' && (
             <TeacherDashboardView
               user={user}
+              unreadMessages={unreadMessages}
+              onOpenMessages={() => setActiveTab('messages')}
               onOpenAttendance={handleOpenAttendanceFor}
               onOpenSchedule={() => setActiveTab('schedule')}
               onOpenReports={() => setActiveTab('reports')}
@@ -368,6 +444,8 @@ export default function App() {
                 user={user}
                 classes={classes}
                 organization={organization}
+                unreadMessages={unreadMessages}
+                onOpenMessages={() => setActiveTab('messages')}
               />
             ) : (
               <AttendanceRegister
@@ -383,6 +461,7 @@ export default function App() {
                 }}
                 onGoToAllClasses={() => setActiveTab('classes')}
                 onRefreshClasses={handleRefreshWorkspace}
+                onMessageStudent={handleMessageStudent}
               />
             ))}
 
@@ -404,6 +483,7 @@ export default function App() {
               user={user}
               classes={classes}
               onRefreshClasses={handleRefreshWorkspace}
+              onMessageStudent={handleMessageStudent}
             />
           )}
 
@@ -414,6 +494,15 @@ export default function App() {
               classes={classes}
               onRefresh={handleRefreshWorkspace}
               onOpenClassRegister={handleOpenAttendanceFor}
+            />
+          )}
+
+          {activeTab === 'messages' && (
+            <MessagesView
+              user={user}
+              initialStudentId={messageTargetStudentId}
+              onInitialStudentHandled={() => setMessageTargetStudentId(null)}
+              onUnreadChanged={() => void refreshUnreadMessages()}
             />
           )}
 

@@ -4,24 +4,26 @@ import {
   BarChart3,
   Bell,
   CalendarDays,
-  Check,
   CheckSquare,
   FileSpreadsheet,
   FolderKanban,
   GraduationCap,
   LayoutDashboard,
   LogOut,
+  MessageSquare,
   Settings,
   UserCheck,
   UserCircle,
   X,
 } from 'lucide-react';
+import { BrandMark, useBranding } from '../lib/branding.tsx';
 import type { AuthUser, NavTab } from '../types.ts';
 
 interface SidebarProps {
   user: AuthUser;
   activeTab: NavTab;
   unreadNotifications: number;
+  unreadMessages: number;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
   onSelectTab: (tab: NavTab) => void;
@@ -41,6 +43,7 @@ const ALL_NAV_ITEMS: Array<{
   { id: 'schedule', label: 'Class Schedule', icon: CalendarDays, accent: 'text-[#FFB86B]', roles: ['admin', 'teacher', 'student'] },
   { id: 'students', label: 'Students', icon: GraduationCap, accent: 'text-[#5B8DEF]', roles: ['admin', 'teacher'] },
   { id: 'teachers', label: 'Teachers', icon: UserCheck, accent: 'text-[#55BFA5]', roles: ['admin', 'teacher'] },
+  { id: 'messages', label: 'Messages', icon: MessageSquare, accent: 'text-[#5B8DEF]', roles: ['admin', 'teacher', 'student'] },
   { id: 'reports', label: 'Reports', icon: BarChart3, accent: 'text-[#FFB86B]', roles: ['admin', 'teacher'] },
   { id: 'sheets', label: 'Google Sheets', icon: FileSpreadsheet, accent: 'text-[#55BFA5]', roles: ['admin'] },
   { id: 'logs', label: 'Activity Logs', icon: Activity, accent: 'text-[#A78BFA]', roles: ['admin', 'teacher'] },
@@ -53,22 +56,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
   user,
   activeTab,
   unreadNotifications,
+  unreadMessages,
   isOpenMobile,
   onCloseMobile,
   onSelectTab,
   onLogout,
 }) => {
+  const { branding } = useBranding();
   const items = ALL_NAV_ITEMS.filter((item) => item.roles.includes(user.role));
 
   const navContent = (
     <div className="flex flex-col h-full bg-white border-r border-[#E5ECF8] w-[244px]">
-      <div className="h-14 px-4 flex items-center justify-between border-b border-[#EDF2FC]">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-[#5B8DEF] flex items-center justify-center text-white shadow-xs">
-            <Check className="w-4 h-4 stroke-[2.75]" />
-          </div>
-          <span className="font-display font-bold text-base tracking-tight text-[#263247]">
-            DataPilot
+      <div className="h-14 px-4 flex items-center justify-between border-b border-[#EDF2FC] gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <BrandMark size="md" />
+          <span className="font-display font-bold text-base tracking-tight text-[#263247] truncate">
+            {branding.websiteName}
           </span>
         </div>
         <button
@@ -95,14 +98,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] font-medium transition-all whitespace-nowrap ${
                 isActive
-                  ? 'bg-[#5B8DEF]/12 text-[#263247] font-semibold'
+                  ? 'brand-bg-primary-soft text-[#263247] font-semibold'
                   : 'text-[#526077] hover:bg-[#F8FAFF] hover:text-[#263247]'
               }`}
             >
               <span className="flex items-center gap-2.5">
                 <Icon className={`w-4 h-4 ${isActive ? 'text-[#5B8DEF]' : item.accent}`} />
-                <span>{item.label}</span>
+                <span>{item.id === 'messages' && user.role === 'student' ? 'My Messages' : item.label}</span>
               </span>
+              {item.id === 'messages' && unreadMessages > 0 && (
+                <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-md bg-[#5B8DEF] text-white font-semibold tabular-nums">
+                  {unreadMessages}
+                </span>
+              )}
               {item.id === 'notifications' && unreadNotifications > 0 && (
                 <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-md bg-[#F4CE62]/30 text-[#7A5B09] font-semibold tabular-nums">
                   {unreadNotifications}

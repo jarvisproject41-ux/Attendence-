@@ -4,6 +4,7 @@ import { db } from '../../db/index.ts';
 import {
   activityLogs,
   attendanceRecords,
+  brandingSettings,
   classSchedules,
   classes,
   divisions,
@@ -376,18 +377,28 @@ router.patch('/settings', requireRole('admin'), sensitiveMutationLimiter, async 
         : {}),
     };
 
+    const parsedName =
+      name !== undefined ? parseRequiredText(name, 'Organization name', 140) : undefined;
+    const now = new Date();
     const [updated] = await db
       .update(organizations)
       .set({
-        ...(name !== undefined ? { name: parseRequiredText(name, 'Organization name', 140) } : {}),
+        ...(parsedName !== undefined ? { name: parsedName } : {}),
         ...(academicYear !== undefined
           ? { academicYear: parseRequiredText(academicYear, 'Academic year', 40) }
           : {}),
         settings: mergedSettings,
-        updatedAt: new Date(),
+        updatedAt: now,
       })
       .where(eq(organizations.id, authUser.organizationId))
       .returning();
+
+    if (parsedName !== undefined) {
+      await db
+        .update(brandingSettings)
+        .set({ instituteName: parsedName, updatedByUserId: authUser.id, updatedAt: now })
+        .where(eq(brandingSettings.organizationId, authUser.organizationId));
+    }
 
     await logActivity({
       organizationId: authUser.organizationId,

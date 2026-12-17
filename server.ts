@@ -13,6 +13,8 @@ import reportsRoutes from './src/server/routes/reportsRoutes.ts';
 import sheetsRoutes from './src/server/routes/sheetsRoutes.ts';
 import smsRoutes from './src/server/routes/smsRoutes.ts';
 import systemRoutes from './src/server/routes/systemRoutes.ts';
+import brandingRoutes from './src/server/routes/brandingRoutes.ts';
+import messageRoutes from './src/server/routes/messageRoutes.ts';
 import {
   apiOriginProtectionMiddleware,
   httpsEnforcementMiddleware,
@@ -48,7 +50,7 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'DataPilot' });
+    res.json({ status: 'ok', service: 'institute-portal' });
   });
 
   app.use('/api', globalApiLimiter);
@@ -64,6 +66,8 @@ async function startServer() {
   app.use('/api/reports', reportsRoutes);
   app.use('/api/sheets', sheetsRoutes);
   app.use('/api/sms', smsRoutes);
+  app.use('/api/branding', brandingRoutes);
+  app.use('/api/messages', messageRoutes);
   app.use('/api/system', systemRoutes);
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found' });
@@ -85,11 +89,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`DataPilot server running on http://0.0.0.0:${PORT}`);
+    console.log(`Portal server running on http://0.0.0.0:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start DataPilot server:', err);
+  console.error('Failed to start portal server:', err);
   process.exit(1);
 });

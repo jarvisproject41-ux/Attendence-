@@ -659,6 +659,105 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "organizationId", "attendanceDate", "eventType", "recipientType", "idempotencyKey", "recipientPhone", "senderIdentity", "messageBody", "gatewayProvider", "dltTemplateId", "status", "providerMessageId", "providerResponse", "errorMessage", "attemptCount", "eventTimestampMs", "sourceCreatedAtMs", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "BrandingSettings": {
+      "title": "BrandingSettings",
+      "description": "Admin-managed website and school branding settings, including tightly compressed PNG/JPEG/WEBP logo and favicon data URIs for permanent persistence across redeploys.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "websiteName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "instituteName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "shortName": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "browserTabTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "logoData": { "type": "string", "maxLength": 420000 },
+        "logoMimeType": { "type": "string", "maxLength": 60 },
+        "logoStoragePath": { "type": "string", "maxLength": 512 },
+        "faviconData": { "type": "string", "maxLength": 100000 },
+        "faviconMimeType": { "type": "string", "maxLength": 60 },
+        "faviconStoragePath": { "type": "string", "maxLength": 512 },
+        "primaryColor": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "secondaryColor": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "updatedByUserId": { "type": "integer" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "websiteName", "instituteName", "shortName", "browserTabTitle", "logoMimeType", "logoStoragePath", "faviconMimeType", "faviconStoragePath", "primaryColor", "secondaryColor", "sourceCreatedAtMs", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "MessageConversation": {
+      "title": "MessageConversation",
+      "description": "Private 1-to-1 internal messaging thread between a staff member (admin or teacher) and a single student.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "staffUserId": { "type": "integer" },
+        "staffRole": { "type": "string", "enum": ["admin", "teacher"], "maxLength": 16 },
+        "studentId": { "type": "integer" },
+        "lastMessagePreview": { "type": "string", "maxLength": 200 },
+        "lastMessageAtMs": { "type": "integer" },
+        "lastSenderRole": { "type": "string", "enum": ["", "admin", "teacher", "student"], "maxLength": 16 },
+        "unreadForStaff": { "type": "integer" },
+        "unreadForStudent": { "type": "integer" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "staffUserId", "staffRole", "studentId", "lastMessagePreview", "lastMessageAtMs", "lastSenderRole", "unreadForStaff", "unreadForStudent", "sourceCreatedAtMs", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "BulkMessageGroup": {
+      "title": "BulkMessageGroup",
+      "description": "Grouping metadata and batch delivery counters for a class-wise or all-students internal message.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "groupUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "integer" },
+        "senderUserId": { "type": "integer" },
+        "senderRole": { "type": "string", "enum": ["admin", "teacher"], "maxLength": 16 },
+        "scopeType": { "type": "string", "enum": ["class", "all_students"], "maxLength": 24 },
+        "classId": { "type": "integer" },
+        "divisionId": { "type": "integer" },
+        "targetLabel": { "type": "string", "maxLength": 180 },
+        "content": { "type": "string", "maxLength": 2000 },
+        "totalRecipients": { "type": "integer" },
+        "sentCount": { "type": "integer" },
+        "failedCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending", "sending", "completed", "partial", "failed"], "maxLength": 24 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "groupUid", "organizationId", "senderUserId", "senderRole", "scopeType", "targetLabel", "content", "totalRecipients", "sentCount", "failedCount", "status", "idempotencyKey", "sourceCreatedAtMs", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "InternalMessage": {
+      "title": "InternalMessage",
+      "description": "Individual private message inside a staff-student conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "messageUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "integer" },
+        "conversationId": { "type": "integer" },
+        "senderUserId": { "type": "integer" },
+        "senderRole": { "type": "string", "enum": ["admin", "teacher", "student"], "maxLength": 16 },
+        "recipientStudentId": { "type": "integer" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "deliveryStatus": { "type": "string", "enum": ["sent", "delivered", "read", "failed"], "maxLength": 24 },
+        "bulkGroupId": { "type": "integer" },
+        "clientRequestId": { "type": "string", "maxLength": 128 },
+        "readAtMs": { "type": "integer" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "messageUid", "organizationId", "conversationId", "senderUserId", "senderRole", "recipientStudentId", "content", "deliveryStatus", "sourceCreatedAtMs", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -785,6 +884,22 @@
     "/organizations/{orgId}/smsNotifications/{notifId}": {
       "schema": "SmsNotification",
       "description": "SMS notification history and delivery statuses."
+    },
+    "/organizations/{orgId}/brandingSettings/{settingId}": {
+      "schema": "BrandingSettings",
+      "description": "Admin-managed website and institute branding metadata."
+    },
+    "/organizations/{orgId}/messageConversations/{conversationId}": {
+      "schema": "MessageConversation",
+      "description": "Private 1-to-1 internal messaging conversations between staff and students."
+    },
+    "/organizations/{orgId}/bulkMessageGroups/{groupId}": {
+      "schema": "BulkMessageGroup",
+      "description": "Bulk internal messaging campaign tracking records."
+    },
+    "/organizations/{orgId}/internalMessages/{messageId}": {
+      "schema": "InternalMessage",
+      "description": "Individual internal messages stored in private staff-student conversations."
     }
   }
 }

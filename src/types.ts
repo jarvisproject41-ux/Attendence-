@@ -7,6 +7,7 @@ export type NavTab =
   | 'schedule'
   | 'students'
   | 'teachers'
+  | 'messages'
   | 'reports'
   | 'sheets'
   | 'logs'
@@ -362,3 +363,112 @@ export interface FirebaseSyncSummary {
   storageBucketStatus: 'enabled' | 'not_enabled' | 'unknown';
   error?: string;
 }
+
+export interface BrandingSettings {
+  websiteName: string;
+  instituteName: string;
+  shortName: string;
+  browserTabTitle: string;
+  logoUrl: string;
+  faviconUrl: string;
+  hasLogo: boolean;
+  hasFavicon: boolean;
+  primaryColor: string;
+  secondaryColor: string;
+  updatedAt: string | null;
+}
+
+export interface MessageRecipientOption {
+  id: number;
+  studentCode: string;
+  admissionNumber: string;
+  fullName: string;
+  rollNumber: string;
+  classId: number;
+  className: string;
+  divisionId: number;
+  divisionName: string;
+  hasPhoto: boolean;
+  photoPreview: string | null;
+}
+
+export interface MessageClassOption {
+  id: number;
+  name: string;
+  divisions: Array<{ id: number; name: string }>;
+}
+
+export interface MessageStaffOption {
+  userId: number;
+  fullName: string;
+  role: 'admin' | 'teacher';
+  email: string;
+}
+
+export interface MessageConversation {
+  id: number;
+  staffUserId: number;
+  staffName: string;
+  staffRole: 'admin' | 'teacher';
+  studentId: number;
+  studentName: string;
+  studentCode: string;
+  rollNumber: string;
+  classId: number;
+  className: string;
+  divisionId: number;
+  divisionName: string;
+  studentPhotoPreview: string | null;
+  lastMessagePreview: string;
+  lastMessageAt: string;
+  lastSenderRole: 'admin' | 'teacher' | 'student' | '';
+  unreadCount: number;
+  unreadForStaff: number;
+  unreadForStudent: number;
+  isOwnConversation: boolean;
+  messageCount?: number;
+}
+
+export interface InternalMessage {
+  id: number;
+  messageUid: string;
+  conversationId: number;
+  senderUserId: number;
+  senderName: string;
+  senderRole: 'admin' | 'teacher' | 'student';
+  recipientStudentId: number;
+  content: string;
+  deliveryStatus: 'sent' | 'delivered' | 'read' | 'failed';
+  bulkGroupId: number | null;
+  bulkTargetLabel?: string | null;
+  readAt: string | null;
+  createdAt: string;
+  isMine: boolean;
+}
+
+export interface BulkMessageGroup {
+  id: number;
+  groupUid: string;
+  senderUserId: number;
+  senderName: string;
+  senderRole: 'admin' | 'teacher';
+  scopeType: 'class' | 'all_students';
+  classId: number | null;
+  divisionId: number | null;
+  targetLabel: string;
+  content: string;
+  totalRecipients: number;
+  sentCount: number;
+  failedCount: number;
+  status: 'pending' | 'sending' | 'completed' | 'partial' | 'failed';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BulkPreviewResult {
+  scopeType: 'class' | 'all_students';
+  targetLabel: string;
+  totalRecipients: number;
+  sampleStudents: Array<{ id: number; fullName: string; rollNumber: string; className: string; divisionName: string }>;
+}
+

@@ -29,7 +29,9 @@ export type SecurityEventType =
   | 'student_account_activated'
   | 'student_account_deactivated'
   | 'teacher_account_created'
-  | 'teacher_password_reset';
+  | 'teacher_password_reset'
+  | 'branding_updated'
+  | 'bulk_message_sent';
 
 export function getClientIp(req: Request): string {
   const forwarded = req.headers['x-forwarded-for'];

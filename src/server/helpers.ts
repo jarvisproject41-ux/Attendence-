@@ -46,6 +46,7 @@ export async function createNotification(params: {
     | 'sheets_sync'
     | 'session_expiry'
     | 'verification_rejected'
+    | 'message'
     | 'general';
   title: string;
   message: string;

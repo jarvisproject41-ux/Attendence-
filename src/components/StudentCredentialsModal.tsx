@@ -11,6 +11,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { useBranding } from '../lib/branding.tsx';
 import type { GeneratedStudentCredentials } from '../types.ts';
 
 interface StudentCredentialsModalProps {
@@ -46,6 +47,7 @@ export const StudentCredentialsModal: React.FC<StudentCredentialsModalProps> = (
   credentials,
   onClose,
 }) => {
+  const { branding } = useBranding();
   const [showPassword, setShowPassword] = useState(true);
   const [copiedKey, setCopiedKey] = useState<'login' | 'password' | 'all' | 'share' | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -53,7 +55,7 @@ export const StudentCredentialsModal: React.FC<StudentCredentialsModalProps> = (
   const isReset = credentials.mode === 'reset';
 
   const formattedMessage = [
-    'DataPilot Student Login Credentials',
+    `${branding.websiteName} Student Login Credentials`,
     `Student Name: ${credentials.studentName}`,
     `Login ID (Gmail): ${credentials.loginId}`,
     `Password: ${credentials.password}`,
@@ -63,8 +65,8 @@ export const StudentCredentialsModal: React.FC<StudentCredentialsModalProps> = (
 
   const mailtoHref = `mailto:${encodeURIComponent(credentials.loginId)}?subject=${encodeURIComponent(
     isReset
-      ? 'Your Updated DataPilot Student Login Password'
-      : 'Your DataPilot Student Login Credentials'
+      ? `Your Updated ${branding.websiteName} Student Login Password`
+      : `Your ${branding.websiteName} Student Login Credentials`
   )}&body=${encodeURIComponent(formattedMessage)}`;
 
   const markCopied = (key: 'login' | 'password' | 'all' | 'share', message: string) => {
@@ -106,7 +108,7 @@ export const StudentCredentialsModal: React.FC<StudentCredentialsModalProps> = (
     if (typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: `DataPilot Login — ${credentials.studentName}`,
+          title: `${branding.websiteName} Login — ${credentials.studentName}`,
           text: formattedMessage,
         });
         markCopied('share', 'Credentials shared.');

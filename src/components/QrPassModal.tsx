@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { Download, Printer, QrCode, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { BrandMark, useBranding } from '../lib/branding.tsx';
 
 interface QrPassModalProps {
   title: string;
@@ -24,6 +25,7 @@ export const QrPassModal: React.FC<QrPassModalProps> = ({
   onClose,
   onPassChanged,
 }) => {
+  const { branding } = useBranding();
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [currentToken, setCurrentToken] = useState(tokenValue);
   const [currentStatus, setCurrentStatus] = useState(status);
@@ -121,6 +123,12 @@ export const QrPassModal: React.FC<QrPassModalProps> = ({
         )}
 
         <div className="border border-[#E5ECF8] rounded-2xl p-5 flex flex-col items-center bg-gradient-to-b from-[#F8FAFF] to-white">
+          <div className="flex items-center gap-2 mb-3.5 max-w-full">
+            <BrandMark size="sm" />
+            <span className="font-display text-xs font-bold text-[#263247] truncate">
+              {branding.instituteName}
+            </span>
+          </div>
           {currentStatus === 'revoked' ? (
             <div className="py-10 text-center">
               <ShieldAlert className="w-8 h-8 text-[#D64B4B] mx-auto mb-2" />

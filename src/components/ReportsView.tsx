@@ -10,6 +10,7 @@ import {
   YAxis,
 } from 'recharts';
 import { apiRequest } from '../lib/api.ts';
+import { brandFileSlug, useBranding } from '../lib/branding.tsx';
 import { downloadAttendancePdf, downloadCsv } from '../lib/exportUtils.ts';
 import type { ClassItem, StudentItem, TeacherItem } from '../types.ts';
 
@@ -60,6 +61,7 @@ interface ReportData {
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({ classes, teachers }) => {
+  const { branding } = useBranding();
   const today = new Date().toISOString().slice(0, 10);
   const [reportType, setReportType] = useState<'daily' | 'weekly' | 'monthly' | 'range'>('daily');
   const [date, setDate] = useState(today);
@@ -115,7 +117,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ classes, teachers }) =
   const handleExportCsv = async () => {
     if (!report) return;
     downloadCsv(
-      `datapilot_report_${report.range.reportType}_${report.range.startDate}.csv`,
+      `${brandFileSlug(branding.websiteName)}_report_${report.range.reportType}_${report.range.startDate}.csv`,
       [
         'Date',
         'Student Name',
@@ -152,7 +154,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ classes, teachers }) =
   const handleExportPdf = async () => {
     if (!report) return;
     downloadAttendancePdf({
-      title: 'DataPilot Attendance Report',
+      title: `${branding.websiteName} Attendance Report`,
       subtitle: `${report.range.reportType.toUpperCase()} · ${report.range.startDate} to ${report.range.endDate}`,
       metrics: [
         { label: 'Enrolled', value: report.metrics.totalEnrolled },
@@ -170,7 +172,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ classes, teachers }) =
         r.status,
         r.verificationMethod.replace(/_/g, ' '),
       ]),
-      filename: `datapilot_report_${report.range.reportType}_${report.range.startDate}.pdf`,
+      filename: `${brandFileSlug(branding.websiteName)}_report_${report.range.reportType}_${report.range.startDate}.pdf`,
     });
     await apiRequest('/api/reports/export-log', {
       method: 'POST',

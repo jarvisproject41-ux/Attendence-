@@ -699,6 +699,96 @@ function initializeSchema(sqlite: Database.Database) {
   addPhotoColIfMissing('photo_verification_records', verifPhotoCols, 'size_bytes', 'size_bytes INTEGER NOT NULL DEFAULT 0');
   addPhotoColIfMissing('photo_verification_records', verifPhotoCols, 'content_hash', "content_hash TEXT NOT NULL DEFAULT ''");
 
+  // Additive tables for admin-only website branding and internal messaging (no existing tables altered)
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS branding_settings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      website_name TEXT NOT NULL DEFAULT 'Institute Portal',
+      institute_name TEXT NOT NULL DEFAULT 'Institute Portal',
+      short_name TEXT NOT NULL DEFAULT 'Portal',
+      browser_tab_title TEXT NOT NULL DEFAULT 'Institute Portal',
+      logo_data TEXT NOT NULL DEFAULT '',
+      logo_mime_type TEXT NOT NULL DEFAULT '',
+      logo_storage_path TEXT NOT NULL DEFAULT '',
+      logo_local_file TEXT NOT NULL DEFAULT '',
+      favicon_data TEXT NOT NULL DEFAULT '',
+      favicon_mime_type TEXT NOT NULL DEFAULT '',
+      favicon_storage_path TEXT NOT NULL DEFAULT '',
+      favicon_local_file TEXT NOT NULL DEFAULT '',
+      primary_color TEXT NOT NULL DEFAULT '#5B8DEF',
+      secondary_color TEXT NOT NULL DEFAULT '#55BFA5',
+      updated_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS branding_settings_org_idx ON branding_settings (organization_id);
+
+    CREATE TABLE IF NOT EXISTS message_conversations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      staff_user_id INTEGER NOT NULL REFERENCES user_profiles(id) ON DELETE CASCADE,
+      staff_role TEXT NOT NULL,
+      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      last_message_preview TEXT NOT NULL DEFAULT '',
+      last_message_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      last_sender_role TEXT NOT NULL DEFAULT '',
+      unread_for_staff INTEGER NOT NULL DEFAULT 0,
+      unread_for_student INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS msg_conv_org_staff_student_idx ON message_conversations (organization_id, staff_user_id, student_id);
+    CREATE INDEX IF NOT EXISTS msg_conv_org_student_idx ON message_conversations (organization_id, student_id, last_message_at);
+    CREATE INDEX IF NOT EXISTS msg_conv_org_staff_idx ON message_conversations (organization_id, staff_user_id, last_message_at);
+    CREATE INDEX IF NOT EXISTS msg_conv_org_last_idx ON message_conversations (organization_id, last_message_at);
+
+    CREATE TABLE IF NOT EXISTS bulk_message_groups (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      group_uid TEXT NOT NULL,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      sender_user_id INTEGER NOT NULL REFERENCES user_profiles(id) ON DELETE CASCADE,
+      sender_role TEXT NOT NULL,
+      scope_type TEXT NOT NULL,
+      class_id INTEGER REFERENCES classes(id) ON DELETE SET NULL,
+      division_id INTEGER REFERENCES divisions(id) ON DELETE SET NULL,
+      target_label TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL,
+      total_recipients INTEGER NOT NULL DEFAULT 0,
+      sent_count INTEGER NOT NULL DEFAULT 0,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending',
+      idempotency_key TEXT NOT NULL,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS bulk_msg_group_uid_idx ON bulk_message_groups (group_uid);
+    CREATE UNIQUE INDEX IF NOT EXISTS bulk_msg_org_sender_idem_idx ON bulk_message_groups (organization_id, sender_user_id, idempotency_key);
+    CREATE INDEX IF NOT EXISTS bulk_msg_org_created_idx ON bulk_message_groups (organization_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS internal_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      message_uid TEXT NOT NULL,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      conversation_id INTEGER NOT NULL REFERENCES message_conversations(id) ON DELETE CASCADE,
+      sender_user_id INTEGER NOT NULL REFERENCES user_profiles(id) ON DELETE CASCADE,
+      sender_role TEXT NOT NULL,
+      recipient_student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      content TEXT NOT NULL,
+      delivery_status TEXT NOT NULL DEFAULT 'delivered',
+      bulk_group_id INTEGER REFERENCES bulk_message_groups(id) ON DELETE SET NULL,
+      client_request_id TEXT,
+      read_at INTEGER,
+      created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS internal_msg_uid_idx ON internal_messages (message_uid);
+    CREATE INDEX IF NOT EXISTS internal_msg_conv_created_idx ON internal_messages (conversation_id, created_at, id);
+    CREATE INDEX IF NOT EXISTS internal_msg_org_student_idx ON internal_messages (organization_id, recipient_student_id, created_at);
+    CREATE INDEX IF NOT EXISTS internal_msg_bulk_idx ON internal_messages (bulk_group_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS internal_msg_bulk_student_idx ON internal_messages (bulk_group_id, recipient_student_id) WHERE bulk_group_id IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS internal_msg_client_req_idx ON internal_messages (organization_id, sender_user_id, client_request_id) WHERE client_request_id IS NOT NULL;
+  `);
+
   // Internal Firebase Firestore synchronization metadata tables (excluded from domain exports)
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS _fs_state (
@@ -752,6 +842,10 @@ function initializeSchema(sqlite: Database.Database) {
     { name: 'security_events', orgExprNew: 'COALESCE(NEW.organization_id, 1)', orgExprOld: 'COALESCE(OLD.organization_id, 1)' },
     { name: 'sms_settings', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
     { name: 'sms_notifications', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'branding_settings', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'message_conversations', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'bulk_message_groups', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'internal_messages', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
   ];
 
   const pauseGuard = "COALESCE((SELECT value FROM _fs_state WHERE key = 'triggers_paused'), '0') != '1'";

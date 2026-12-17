@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Fingerprint, KeyRound, Lock, Mail, User } from 'lucide-react';
+import { Fingerprint, KeyRound, Lock, Mail, User } from 'lucide-react';
 import { apiRequest, setMemorySessionToken } from '../lib/api.ts';
+import { BrandMark, displayInstituteName, useBranding } from '../lib/branding.tsx';
 import { signInWithGoogle } from '../lib/firebase.ts';
 import { getPasskeyStatus, type PasskeyStatus, signInWithDevicePasskey } from '../lib/webauthn.ts';
 import type { AuthUser } from '../types.ts';
@@ -10,11 +11,12 @@ interface AuthScreenProps {
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
+  const { branding } = useBranding();
   const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [hasAdmin, setHasAdmin] = useState<boolean>(true);
   const [adminRegistrationCodeConfigured, setAdminRegistrationCodeConfigured] =
     useState<boolean>(false);
-  const [orgName, setOrgName] = useState('DataPilot Academy');
+  const [orgName, setOrgName] = useState('Institute Portal');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -37,7 +39,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
       .then((res) => {
         setHasAdmin(res.hasAdmin);
         setAdminRegistrationCodeConfigured(Boolean(res.adminRegistrationCodeConfigured));
-        if (res.organizationName) setOrgName(res.organizationName);
+        if (res.organizationName) {
+          setOrgName(displayInstituteName(res.organizationName, branding));
+        }
         if (!res.hasAdmin) {
           setMode('register');
         }
@@ -192,15 +196,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
     <div className="min-h-screen bg-[#F8FAFF] flex flex-col justify-center items-center px-4 py-10">
       <div className="w-full max-w-[410px]">
         <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#5B8DEF] flex items-center justify-center text-white shadow-xs">
-              <Check className="w-5 h-5 stroke-[2.5]" />
-            </div>
-            <div>
-              <span className="font-display text-xl font-bold tracking-tight text-[#263247] block leading-none">
-                DataPilot
+          <div className="flex items-center gap-3 min-w-0">
+            <BrandMark size="lg" />
+            <div className="min-w-0">
+              <span className="font-display text-xl font-bold tracking-tight text-[#263247] block leading-tight truncate">
+                {branding.websiteName}
               </span>
-              <span className="text-[11px] text-[#64748B]">School Attendance &amp; Verification</span>
+              <span className="text-[11.5px] text-[#64748B] truncate block">
+                {displayInstituteName(orgName, branding).toLowerCase() ===
+                branding.websiteName.trim().toLowerCase()
+                  ? 'School Attendance & Verification'
+                  : displayInstituteName(orgName, branding)}
+              </span>
             </div>
           </div>
           <div className="flex items-center gap-1.5">
@@ -214,7 +221,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           <div className="mb-5">
             <h1 className="font-display text-lg font-bold text-[#263247]">
               {mode === 'login'
-                ? 'Sign in to DataPilot'
+                ? `Sign in to ${branding.websiteName}`
                 : mode === 'register'
                   ? hasAdmin
                     ? 'Create account'

@@ -8,6 +8,7 @@ import {
   Clock,
   FolderKanban,
   GraduationCap,
+  MessageSquare,
   QrCode,
   ScanLine,
   ShieldCheck,
@@ -15,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { BrandMark, useBranding } from '../lib/branding.tsx';
 import type { ActivityLogItem, AuthUser, TeacherItem } from '../types.ts';
 
 interface TeacherDashboardData {
@@ -72,6 +74,8 @@ interface TeacherDashboardData {
 
 interface TeacherDashboardViewProps {
   user: AuthUser;
+  unreadMessages?: number;
+  onOpenMessages?: () => void;
   onOpenAttendance: (classId: number, divisionId: number, autoOpenScanner?: boolean) => void;
   onOpenSchedule: () => void;
   onOpenReports: () => void;
@@ -88,10 +92,13 @@ const WEEKDAYS = [
 
 export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   user,
+  unreadMessages = 0,
+  onOpenMessages,
   onOpenAttendance,
   onOpenSchedule,
   onOpenReports,
 }) => {
+  const { branding } = useBranding();
   const [data, setData] = useState<TeacherDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -140,39 +147,44 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
       {/* Welcome Banner */}
       <div className="dp-card p-5 sm:p-6 bg-gradient-to-r from-white via-white to-[#5B8DEF]/8">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-2 text-xs font-medium text-[#5B8DEF]">
-              <UserCheck className="w-4 h-4" />
-              <span>Teacher Workspace · {data.teacher.teacherCode}</span>
-            </div>
-            <h1 className="font-display text-2xl font-bold text-[#263247] tracking-tight">
-              Welcome back, {data.teacher.fullName || user.fullName}
-            </h1>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#64748B]">
-              <span>
-                {new Date().toLocaleDateString('en-US', {
-                  weekday: 'long',
-                  month: 'long',
-                  day: 'numeric',
-                })}
-              </span>
-              {data.teacher.subjectsList.length > 0 && (
-                <>
-                  <span>·</span>
-                  <span>Subjects: {data.teacher.subjectsList.join(', ')}</span>
-                </>
-              )}
-              <span>·</span>
-              <span className="inline-flex items-center gap-1 text-[#263247]">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#55BFA5]" />
-                {[
-                  data.teacher.canMarkAttendance && 'Manual Register',
-                  data.teacher.canScanQr && 'QR Scan',
-                  data.teacher.canManualVerify && 'Photo/ID Verify',
-                ]
-                  .filter(Boolean)
-                  .join(' · ') || 'View-only'}
-              </span>
+          <div className="flex items-start gap-3.5 min-w-0">
+            <BrandMark size="lg" className="mt-0.5" />
+            <div className="space-y-1.5 min-w-0">
+              <div className="inline-flex items-center gap-2 text-xs font-medium text-[#5B8DEF] max-w-full">
+                <UserCheck className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {branding.instituteName} · Teacher Workspace · {data.teacher.teacherCode}
+                </span>
+              </div>
+              <h1 className="font-display text-2xl font-bold text-[#263247] tracking-tight">
+                Welcome back, {data.teacher.fullName || user.fullName}
+              </h1>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#64748B]">
+                <span>
+                  {new Date().toLocaleDateString('en-US', {
+                    weekday: 'long',
+                    month: 'long',
+                    day: 'numeric',
+                  })}
+                </span>
+                {data.teacher.subjectsList.length > 0 && (
+                  <>
+                    <span>·</span>
+                    <span>Subjects: {data.teacher.subjectsList.join(', ')}</span>
+                  </>
+                )}
+                <span>·</span>
+                <span className="inline-flex items-center gap-1 text-[#263247]">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#55BFA5]" />
+                  {[
+                    data.teacher.canMarkAttendance && 'Manual Register',
+                    data.teacher.canScanQr && 'QR Scan',
+                    data.teacher.canManualVerify && 'Photo/ID Verify',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || 'View-only'}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -217,6 +229,22 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
               <Camera className="w-4 h-4" />
               <span>Photo Verification</span>
             </button>
+
+            {onOpenMessages && (
+              <button
+                type="button"
+                onClick={onOpenMessages}
+                className="h-10 px-3.5 rounded-xl border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] text-[#263247] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-[#5B8DEF]" />
+                <span>Messages</span>
+                {unreadMessages > 0 && (
+                  <span className="font-mono text-[10.5px] px-1.5 py-0.2 rounded-md bg-[#5B8DEF] text-white font-bold tabular-nums">
+                    {unreadMessages}
+                  </span>
+                )}
+              </button>
+            )}
 
             {firstAssigned && (
               <button

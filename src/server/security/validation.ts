@@ -206,3 +206,34 @@ export function validateSpreadsheetId(value: unknown): string {
   }
   return raw;
 }
+
+const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+const REQUEST_KEY_RE = /^[a-zA-Z0-9_-]{8,128}$/;
+
+export function parseHexColor(
+  value: unknown,
+  fieldName = 'Color',
+  fallback?: string
+): string {
+  if ((value === undefined || value === null || value === '') && fallback) {
+    return fallback.toUpperCase();
+  }
+  const raw = sanitizeText(value, 7, { stripTags: true, allowEmpty: true }).toUpperCase();
+  if (!HEX_COLOR_RE.test(raw)) {
+    throw new ValidationError(`${fieldName} must be a valid 6-digit hex color (e.g. #5B8DEF)`);
+  }
+  return raw;
+}
+
+export function parseOptionalRequestKey(
+  value: unknown,
+  fieldName = 'Request key'
+): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  const raw = sanitizeText(value, 128, { stripTags: true, allowEmpty: true });
+  if (!REQUEST_KEY_RE.test(raw)) {
+    throw new ValidationError(`Invalid ${fieldName}`);
+  }
+  return raw;
+}
+

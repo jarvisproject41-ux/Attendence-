@@ -798,6 +798,169 @@ export const smsNotifications = sqliteTable(
   ]
 );
 
+export const brandingSettings = sqliteTable(
+  'branding_settings',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    websiteName: text('website_name').notNull().default('Institute Portal'),
+    instituteName: text('institute_name').notNull().default('Institute Portal'),
+    shortName: text('short_name').notNull().default('Portal'),
+    browserTabTitle: text('browser_tab_title').notNull().default('Institute Portal'),
+    logoData: text('logo_data').notNull().default(''),
+    logoMimeType: text('logo_mime_type').notNull().default(''),
+    logoStoragePath: text('logo_storage_path').notNull().default(''),
+    logoLocalFile: text('logo_local_file').notNull().default(''),
+    faviconData: text('favicon_data').notNull().default(''),
+    faviconMimeType: text('favicon_mime_type').notNull().default(''),
+    faviconStoragePath: text('favicon_storage_path').notNull().default(''),
+    faviconLocalFile: text('favicon_local_file').notNull().default(''),
+    primaryColor: text('primary_color').notNull().default('#5B8DEF'),
+    secondaryColor: text('secondary_color').notNull().default('#55BFA5'),
+    updatedByUserId: integer('updated_by_user_id').references(() => userProfiles.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: integer('created_at', { mode: 'timestamp' })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer('updated_at', { mode: 'timestamp' })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [uniqueIndex('branding_settings_org_idx').on(table.organizationId)]
+);
+
+export const messageConversations = sqliteTable(
+  'message_conversations',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    staffUserId: integer('staff_user_id')
+      .references(() => userProfiles.id, { onDelete: 'cascade' })
+      .notNull(),
+    staffRole: text('staff_role').notNull(), // 'admin' | 'teacher'
+    studentId: integer('student_id')
+      .references(() => students.id, { onDelete: 'cascade' })
+      .notNull(),
+    lastMessagePreview: text('last_message_preview').notNull().default(''),
+    lastMessageAt: integer('last_message_at', { mode: 'timestamp' })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    lastSenderRole: text('last_sender_role').notNull().default(''), // 'admin' | 'teacher' | 'student'
+    unreadForStaff: integer('unread_for_staff').notNull().default(0),
+    unreadForStudent: integer('unread_for_student').notNull().default(0),
+    createdAt: integer('created_at', { mode: 'timestamp' })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer('updated_at', { mode: 'timestamp' })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex('msg_conv_org_staff_student_idx').on(
+      table.organizationId,
+      table.staffUserId,
+      table.studentId
+    ),
+    index('msg_conv_org_student_idx').on(
+      table.organizationId,
+      table.studentId,
+      table.lastMessageAt
+    ),
+    index('msg_conv_org_staff_idx').on(
+      table.organizationId,
+      table.staffUserId,
+      table.lastMessageAt
+    ),
+    index('msg_conv_org_last_idx').on(table.organizationId, table.lastMessageAt),
+  ]
+);
+
+export const bulkMessageGroups = sqliteTable(
+  'bulk_message_groups',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    groupUid: text('group_uid').notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    senderUserId: integer('sender_user_id')
+      .references(() => userProfiles.id, { onDelete: 'cascade' })
+      .notNull(),
+    senderRole: text('sender_role').notNull(), // 'admin' | 'teacher'
+    scopeType: text('scope_type').notNull(), // 'class' | 'all_students'
+    classId: integer('class_id').references(() => classes.id, { onDelete: 'set null' }),
+    divisionId: integer('division_id').references(() => divisions.id, { onDelete: 'set null' }),
+    targetLabel: text('target_label').notNull().default(''),
+    content: text('content').notNull(),
+    totalRecipients: integer('total_recipients').notNull().default(0),
+    sentCount: integer('sent_count').notNull().default(0),
+    failedCount: integer('failed_count').notNull().default(0),
+    status: text('status').notNull().default('pending'), // 'pending' | 'sending' | 'completed' | 'partial' | 'failed'
+    idempotencyKey: text('idempotency_key').notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp' })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer('updated_at', { mode: 'timestamp' })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex('bulk_msg_group_uid_idx').on(table.groupUid),
+    uniqueIndex('bulk_msg_org_sender_idem_idx').on(
+      table.organizationId,
+      table.senderUserId,
+      table.idempotencyKey
+    ),
+    index('bulk_msg_org_created_idx').on(table.organizationId, table.createdAt),
+  ]
+);
+
+export const internalMessages = sqliteTable(
+  'internal_messages',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    messageUid: text('message_uid').notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    conversationId: integer('conversation_id')
+      .references(() => messageConversations.id, { onDelete: 'cascade' })
+      .notNull(),
+    senderUserId: integer('sender_user_id')
+      .references(() => userProfiles.id, { onDelete: 'cascade' })
+      .notNull(),
+    senderRole: text('sender_role').notNull(), // 'admin' | 'teacher' | 'student'
+    recipientStudentId: integer('recipient_student_id')
+      .references(() => students.id, { onDelete: 'cascade' })
+      .notNull(),
+    content: text('content').notNull(),
+    deliveryStatus: text('delivery_status').notNull().default('delivered'), // 'sent' | 'delivered' | 'read' | 'failed'
+    bulkGroupId: integer('bulk_group_id').references(() => bulkMessageGroups.id, {
+      onDelete: 'set null',
+    }),
+    clientRequestId: text('client_request_id'),
+    readAt: integer('read_at', { mode: 'timestamp' }),
+    createdAt: integer('created_at', { mode: 'timestamp' })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex('internal_msg_uid_idx').on(table.messageUid),
+    index('internal_msg_conv_created_idx').on(table.conversationId, table.createdAt, table.id),
+    index('internal_msg_org_student_idx').on(
+      table.organizationId,
+      table.recipientStudentId,
+      table.createdAt
+    ),
+    index('internal_msg_bulk_idx').on(table.bulkGroupId),
+  ]
+);
+
 export const classesRelations = relations(classes, ({ many }) => ({
   divisions: many(divisions),
   students: many(students),

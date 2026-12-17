@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Fingerprint, KeyRound, ShieldCheck, User } from 'lucide-react';
 import { apiRequest, setMemorySessionToken } from '../lib/api.ts';
+import { displayInstituteName, useBranding } from '../lib/branding.tsx';
 import { enrollDevicePasskey, getPasskeyStatus, type PasskeyStatus } from '../lib/webauthn.ts';
 import type { AuthUser, OrganizationInfo } from '../types.ts';
 
@@ -21,6 +22,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   organization,
   onUserUpdated,
 }) => {
+  const { branding } = useBranding();
   const [fullName, setFullName] = useState(user.fullName);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -131,7 +133,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <ShieldCheck className="w-3.5 h-3.5 text-[#55BFA5]" />
             <span>
               Role: <strong className="text-[#263247]">{user.role}</strong>
-              {organization ? ` · ${organization.name}` : ''}
+              {organization ? ` · ${displayInstituteName(organization.name, branding)}` : ''}
             </span>
           </div>
         </div>

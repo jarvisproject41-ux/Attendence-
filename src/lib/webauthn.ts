@@ -77,7 +77,7 @@ function buildPolicyBlockedMessage(
 ): string {
   const action = feature === 'publickey-credentials-create' ? 'Passkey enrollment' : 'Passkey sign-in';
   if (inIframe) {
-    return `${action} is unavailable in this embedded preview because the hosting frame disables '${feature}'. Open DataPilot directly on its HTTPS URL or configure the iframe with allow="${feature} *" when deploying.`;
+    return `${action} is unavailable in this embedded preview because the hosting frame disables '${feature}'. Open this portal directly on its HTTPS URL or configure the iframe with allow="${feature} *" when deploying.`;
   }
   return `${action} is disabled by the current document's Permissions-Policy ('${feature}'). Allow '${feature}' on your HTTPS deployment to enable passkeys.`;
 }
@@ -214,7 +214,7 @@ export async function enrollDevicePasskey(label: string) {
         challenge: base64UrlToUint8Array(challengeData.challenge) as BufferSource,
         rp: {
           id: challengeData.rp?.id || window.location.hostname,
-          name: challengeData.rp?.name || 'DataPilot',
+          name: challengeData.rp?.name || 'Institute Portal',
         },
         user: {
           id: base64UrlToUint8Array(challengeData.user.id) as BufferSource,

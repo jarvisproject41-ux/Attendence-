@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CalendarDays, Check, Clock, GraduationCap, QrCode, User, X } from 'lucide-react';
+import { CalendarDays, Check, Clock, MessageSquare, QrCode, User, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { BrandMark, displayInstituteName, useBranding } from '../lib/branding.tsx';
 import type { AuthUser, ClassItem, OrganizationInfo } from '../types.ts';
 import { QrPassModal } from './QrPassModal.tsx';
 
@@ -8,6 +9,8 @@ interface StudentPortalViewProps {
   user: AuthUser;
   classes: ClassItem[];
   organization: OrganizationInfo | null;
+  unreadMessages?: number;
+  onOpenMessages?: () => void;
 }
 
 interface StudentProfileSummary {
@@ -36,7 +39,10 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   user,
   classes,
   organization,
+  unreadMessages = 0,
+  onOpenMessages,
 }) => {
+  const { branding } = useBranding();
   const [student, setStudent] = useState<StudentProfileSummary | null>(null);
   const [records, setRecords] = useState<StudentAttendanceEntry[]>([]);
   const [qrPass, setQrPass] = useState<{ tokenValue: string; status: string } | null>(null);
@@ -97,12 +103,13 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   return (
     <div className="max-w-3xl mx-auto space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-[#5B8DEF]/15 text-[#5B8DEF] flex items-center justify-center shrink-0">
-            <GraduationCap className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="font-display text-xl font-bold text-[#263247]">
+        <div className="flex items-center gap-3 min-w-0">
+          <BrandMark size="lg" />
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#5B8DEF] truncate">
+              {displayInstituteName(organization?.name, branding)}
+            </p>
+            <h1 className="font-display text-lg sm:text-xl font-bold text-[#263247] leading-tight">
               Student Attendance Portal
             </h1>
             <p className="text-xs text-[#64748B] mt-0.5">
@@ -111,16 +118,33 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
           </div>
         </div>
 
-        {student && qrPass && (
-          <button
-            type="button"
-            onClick={() => setShowQr(true)}
-            className="h-9.5 px-4 rounded-xl bg-[#5B8DEF] hover:bg-[#4A7CE0] text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start shadow-xs"
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            <span>View My QR Pass</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          {onOpenMessages && (
+            <button
+              type="button"
+              onClick={onOpenMessages}
+              className="h-9.5 px-3.5 rounded-xl border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] text-[#263247] text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs transition-colors"
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-[#5B8DEF]" />
+              <span>My Messages</span>
+              {unreadMessages > 0 && (
+                <span className="font-mono text-[10.5px] px-1.5 py-0.2 rounded-md bg-[#5B8DEF] text-white font-bold tabular-nums">
+                  {unreadMessages}
+                </span>
+              )}
+            </button>
+          )}
+          {student && qrPass && (
+            <button
+              type="button"
+              onClick={() => setShowQr(true)}
+              className="h-9.5 px-4 rounded-xl bg-[#5B8DEF] hover:bg-[#4A7CE0] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>View My QR Pass</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {error && (

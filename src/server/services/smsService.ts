@@ -11,6 +11,7 @@ import {
 import { sha256 } from '../auth.ts';
 import { createNotification, logActivity, todayIsoDate } from '../helpers.ts';
 import { sanitizeMultilineText, sanitizeText, ValidationError } from '../security/validation.ts';
+import { getPublicBrandingSync } from '../routes/brandingRoutes.ts';
 
 export type SmsGatewayProvider =
   | 'android_sim'
@@ -1562,7 +1563,8 @@ export async function sendAdminTestSms(params: {
   const now = new Date();
   const dateStr = todayIsoDate();
   const { formattedTime } = formatSmsDateTime(now, dateStr, settings.countryCode || '+91');
-  const messageBody = `DataPilot SMS Test: Personal SIM Gateway check at ${formattedTime} on ${dateStr}.`;
+  const brandName = getPublicBrandingSync(params.organizationId).websiteName;
+  const messageBody = `${brandName} SMS Test: Personal SIM Gateway check at ${formattedTime} on ${dateStr}.`;
 
   const res = await createAndDispatchSingleSms({
     organizationId: params.organizationId,

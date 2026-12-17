@@ -18,6 +18,8 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { displayInstituteName, useBranding } from '../lib/branding.tsx';
+import { WebsiteBrandingSection } from './WebsiteBrandingSection.tsx';
 import type {
   AndroidGatewayConnectionMode,
   FirebaseStatusReport,
@@ -50,7 +52,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDataChanged,
   onOpenSheets,
 }) => {
-  const [name, setName] = useState(organization?.name || 'DataPilot Academy');
+  const { branding, refreshBranding } = useBranding();
+  const [name, setName] = useState(displayInstituteName(organization?.name, branding));
   const [academicYear, setAcademicYear] = useState(organization?.academicYear || '2026-2027');
   const [settings, setSettings] = useState<OrganizationSettings>(
     organization?.settings || DEFAULT_SETTINGS
@@ -88,10 +91,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   useEffect(() => {
     if (organization) {
-      setName(organization.name);
+      setName(displayInstituteName(organization.name, branding));
       setAcademicYear(organization.academicYear);
       setSettings({ ...DEFAULT_SETTINGS, ...(organization.settings || {}) });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [organization]);
 
   const hydrateSmsForm = useCallback((s: SmsSettings) => {
@@ -154,6 +158,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }),
       });
       onUpdated(res.organization);
+      void refreshBranding();
       setMessage('Settings saved successfully.');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save settings');
@@ -362,11 +367,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div>
           <h1 className="font-display text-xl font-bold text-[#263247]">Settings</h1>
           <p className="text-xs text-[#64748B] mt-0.5">
-            Configure school details, attendance verification policies, personal SIM SMS gateway,
-            and school student roster data.
+            Configure website branding, school details, attendance verification policies, personal
+            SIM SMS gateway, and school student roster data.
           </p>
         </div>
       </div>
+
+      <WebsiteBrandingSection
+        onOrganizationUpdated={(org) => {
+          onUpdated(org);
+          setName(org.name);
+        }}
+      />
 
       {error && (
         <div className="p-3 rounded-xl border border-red-200 bg-red-50 text-xs text-red-700">

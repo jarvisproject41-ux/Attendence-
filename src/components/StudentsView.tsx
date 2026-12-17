@@ -5,6 +5,7 @@ import {
   Eye,
   GraduationCap,
   KeyRound,
+  MessageSquare,
   Plus,
   QrCode,
   Search,
@@ -17,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { brandFileSlug, useBranding } from '../lib/branding.tsx';
 import { downloadCsv } from '../lib/exportUtils.ts';
 import type {
   AuthUser,
@@ -34,13 +36,16 @@ interface StudentsViewProps {
   user: AuthUser;
   classes: ClassItem[];
   onRefreshClasses: () => void;
+  onMessageStudent?: (studentId: number) => void;
 }
 
 export const StudentsView: React.FC<StudentsViewProps> = ({
   user,
   classes,
   onRefreshClasses,
+  onMessageStudent,
 }) => {
+  const { branding } = useBranding();
   const isAdmin = user.role === 'admin';
   const [students, setStudents] = useState<StudentItem[]>([]);
   const [search, setSearch] = useState('');
@@ -205,7 +210,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
   const handleExport = () => {
     downloadCsv(
-      'datapilot_students.csv',
+      `${brandFileSlug(branding.websiteName)}_students.csv`,
       [
         'Student ID',
         'Admission Number',
@@ -444,13 +449,27 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           )}
                         </button>
                         <div className="min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => setDetailStudentId(stu.id)}
-                            className="font-semibold text-[#263247] hover:text-[#5B8DEF] hover:underline text-left block truncate"
-                          >
-                            {stu.fullName}
-                          </button>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => setDetailStudentId(stu.id)}
+                              className="font-semibold text-[#263247] hover:text-[#5B8DEF] hover:underline text-left block truncate"
+                            >
+                              {stu.fullName}
+                            </button>
+                            {stu.isActive && onMessageStudent && (
+                              <button
+                                type="button"
+                                onClick={() => onMessageStudent(stu.id)}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-[#DCE5F5] bg-white hover:bg-[#E8F0FE] text-[10.5px] font-medium text-[#5B8DEF] shrink-0 transition-colors"
+                                title={`Message ${stu.fullName}`}
+                                aria-label={`Message ${stu.fullName}`}
+                              >
+                                <MessageSquare className="w-3 h-3" />
+                                <span className="hidden sm:inline">Message</span>
+                              </button>
+                            )}
+                          </div>
                           <div className="text-[11px] font-mono text-[#64748B] truncate">
                             {stu.studentCode}
                             {stu.gender ? ` · ${stu.gender}` : ''}

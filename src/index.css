@@ -1,5 +1,14 @@
 @import "tailwindcss";
 
+:root {
+  --brand-primary: #5b8def;
+  --brand-primary-hover: #4a7ce0;
+  --brand-primary-soft: rgba(91, 141, 239, 0.12);
+  --brand-secondary: #55bfa5;
+  --brand-secondary-hover: #44ad93;
+  --brand-secondary-soft: rgba(85, 191, 165, 0.12);
+}
+
 @layer base {
   html,
   body {
@@ -20,6 +29,66 @@
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Dynamically reflect admin-configured primary and secondary theme colors across existing portal accents */
+.bg-\[\#5B8DEF\] {
+  background-color: var(--brand-primary) !important;
+}
+.hover\:bg-\[\#4A7CE0\]:hover {
+  background-color: var(--brand-primary-hover) !important;
+}
+.text-\[\#5B8DEF\] {
+  color: var(--brand-primary) !important;
+}
+.border-\[\#5B8DEF\] {
+  border-color: var(--brand-primary) !important;
+}
+.focus\:border-\[\#5B8DEF\]:focus {
+  border-color: var(--brand-primary) !important;
+}
+.ring-\[\#5B8DEF\] {
+  --tw-ring-color: var(--brand-primary) !important;
+}
+.bg-\[\#55BFA5\] {
+  background-color: var(--brand-secondary) !important;
+}
+.hover\:bg-\[\#44AD93\]:hover {
+  background-color: var(--brand-secondary-hover) !important;
+}
+.text-\[\#55BFA5\] {
+  color: var(--brand-secondary) !important;
+}
+.border-\[\#55BFA5\] {
+  border-color: var(--brand-secondary) !important;
+}
+.bg-\[\#E8F0FE\] {
+  background-color: var(--brand-primary-soft);
+}
+.bg-\[\#5B8DEF\]\/12,
+.bg-\[\#5B8DEF\]\/15 {
+  background-color: var(--brand-primary-soft) !important;
+}
+.brand-bg-primary {
+  background-color: var(--brand-primary);
+}
+.brand-bg-primary:hover {
+  background-color: var(--brand-primary-hover);
+}
+.brand-text-primary {
+  color: var(--brand-primary);
+}
+.brand-bg-primary-soft {
+  background-color: var(--brand-primary-soft);
+}
+.brand-bg-secondary {
+  background-color: var(--brand-secondary);
+}
+.brand-bg-secondary-soft {
+  background-color: var(--brand-secondary-soft);
+}
+.brand-text-secondary {
+  color: var(--brand-secondary);
 }
 
 .tabular-nums {

@@ -25,6 +25,7 @@ import {
 } from '../auth.ts';
 import { seedDemoDataset } from '../demoSeed.ts';
 import { createNotification, generateCode, logActivity } from '../helpers.ts';
+import { getPublicBrandingSync } from './brandingRoutes.ts';
 import {
   type FirebaseCallerContext,
   hydrateFromFirestoreIfNeeded,
@@ -124,7 +125,7 @@ function resolveWebAuthnRpConfig(req: Request): {
 
   return {
     rpId,
-    rpName: 'DataPilot',
+    rpName: getPublicBrandingSync().websiteName,
     expectedOrigins: Array.from(origins),
   };
 }
@@ -165,7 +166,7 @@ router.get('/bootstrap-status', async (_req, res) => {
     res.json({
       hasAdmin: Number(adminCount) > 0,
       adminRegistrationCodeConfigured: Boolean(process.env.ADMIN_REGISTRATION_CODE?.trim()),
-      organizationName: org.name,
+      organizationName: getPublicBrandingSync(org.id).instituteName,
       academicYear: org.academicYear,
     });
   } catch (err) {

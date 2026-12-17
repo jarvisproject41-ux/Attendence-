@@ -268,7 +268,7 @@ export async function ensureDefaultOrganization() {
   const [created] = await db
     .insert(organizations)
     .values({
-      name: 'DataPilot Academy',
+      name: 'Institute Portal',
       academicYear: '2026-2027',
     })
     .returning();

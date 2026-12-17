@@ -32,6 +32,10 @@ export const TRACKED_TABLES = [
   'security_events',
   'sms_settings',
   'sms_notifications',
+  'branding_settings',
+  'message_conversations',
+  'bulk_message_groups',
+  'internal_messages',
 ] as const;
 
 export type TrackedTable = (typeof TRACKED_TABLES)[number];
@@ -61,6 +65,10 @@ export const ORG_SUBCOLLECTIONS: Partial<Record<TrackedTable, string>> = {
   security_events: 'securityEvents',
   sms_settings: 'smsSettings',
   sms_notifications: 'smsNotifications',
+  branding_settings: 'brandingSettings',
+  message_conversations: 'messageConversations',
+  bulk_message_groups: 'bulkMessageGroups',
+  internal_messages: 'internalMessages',
 };
 
 const CONTROL_CHARS_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
@@ -257,7 +265,7 @@ export function mapSqliteRowToFirestore(
           docPath,
           fields: {
             id,
-            name: clip(row.name, 140, 'DataPilot Academy') || 'DataPilot Academy',
+            name: clip(row.name, 140, 'Institute Portal') || 'Institute Portal',
             academicYear: clip(row.academic_year, 40, '2026-2027') || '2026-2027',
             settings: parseJsonObject(row.settings, 30),
             sourceCreatedAtMs: tsToMs(row.created_at, true) ?? nowMs,
@@ -1060,6 +1068,152 @@ export function mapSqliteRowToFirestore(
         },
       ];
     }
+
+    case 'branding_settings': {
+      // Sync tightly compressed PNG/JPEG/WEBP logo and favicon data URIs (well under Firestore's 1 MB limit)
+      // so custom school branding persists permanently across container redeploys even without Firebase Storage.
+      const primaryColorRaw = clip(row.primary_color, 7, '#5B8DEF').toUpperCase();
+      const secondaryColorRaw = clip(row.secondary_color, 7, '#55BFA5').toUpperCase();
+      const safeDataUri = (raw: unknown, maxLen: number): string => {
+        if (typeof raw !== 'string') return '';
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed.length > maxLen) return '';
+        if (
+          trimmed.startsWith('data:image/png;base64,') ||
+          trimmed.startsWith('data:image/jpeg;base64,') ||
+          trimmed.startsWith('data:image/webp;base64,')
+        ) {
+          return trimmed;
+        }
+        return '';
+      };
+      const fields: Record<string, unknown> = {
+        id,
+        organizationId: orgId,
+        websiteName: clip(row.website_name, 100, 'Institute Portal') || 'Institute Portal',
+        instituteName: clip(row.institute_name, 140, 'Institute Portal') || 'Institute Portal',
+        shortName: clip(row.short_name, 30, 'Portal') || 'Portal',
+        browserTabTitle: clip(row.browser_tab_title, 120, 'Institute Portal') || 'Institute Portal',
+        logoData: safeDataUri(row.logo_data, 420000),
+        logoMimeType: clip(row.logo_mime_type, 60, ''),
+        logoStoragePath: clip(row.logo_storage_path, 512, ''),
+        faviconData: safeDataUri(row.favicon_data, 100000),
+        faviconMimeType: clip(row.favicon_mime_type, 60, ''),
+        faviconStoragePath: clip(row.favicon_storage_path, 512, ''),
+        primaryColor: /^#[0-9A-F]{6}$/.test(primaryColorRaw) ? primaryColorRaw : '#5B8DEF',
+        secondaryColor: /^#[0-9A-F]{6}$/.test(secondaryColorRaw) ? secondaryColorRaw : '#55BFA5',
+        sourceCreatedAtMs: tsToMs(row.created_at, true) ?? nowMs,
+        sourceUpdatedAtMs: tsToMs(row.updated_at, true) ?? nowMs,
+      };
+      setOpt(fields, 'updatedByUserId', toOptInt(row.updated_by_user_id));
+      return [
+        {
+          docPath,
+          fields,
+          mutableKeys: [
+            'websiteName',
+            'instituteName',
+            'shortName',
+            'browserTabTitle',
+            'logoData',
+            'logoMimeType',
+            'logoStoragePath',
+            'faviconData',
+            'faviconMimeType',
+            'faviconStoragePath',
+            'primaryColor',
+            'secondaryColor',
+            'updatedByUserId',
+            'sourceUpdatedAtMs',
+          ],
+        },
+      ];
+    }
+
+    case 'message_conversations': {
+      return [
+        {
+          docPath,
+          fields: {
+            id,
+            organizationId: orgId,
+            staffUserId: Math.max(1, toInt(row.staff_user_id, 1)),
+            staffRole: oneOf(row.staff_role, ['admin', 'teacher'], 'teacher'),
+            studentId: Math.max(1, toInt(row.student_id, 1)),
+            lastMessagePreview: clip(row.last_message_preview, 200, ''),
+            lastMessageAtMs: tsToMs(row.last_message_at, true) ?? nowMs,
+            lastSenderRole: oneOf(row.last_sender_role, ['', 'admin', 'teacher', 'student'], ''),
+            unreadForStaff: Math.max(0, toInt(row.unread_for_staff, 0)),
+            unreadForStudent: Math.max(0, toInt(row.unread_for_student, 0)),
+            sourceCreatedAtMs: tsToMs(row.created_at, true) ?? nowMs,
+            sourceUpdatedAtMs: tsToMs(row.updated_at, true) ?? nowMs,
+          },
+          mutableKeys: [
+            'lastMessagePreview',
+            'lastMessageAtMs',
+            'lastSenderRole',
+            'unreadForStaff',
+            'unreadForStudent',
+            'sourceUpdatedAtMs',
+          ],
+        },
+      ];
+    }
+
+    case 'bulk_message_groups': {
+      const fields: Record<string, unknown> = {
+        id,
+        groupUid: safeUid(row.group_uid, id),
+        organizationId: orgId,
+        senderUserId: Math.max(1, toInt(row.sender_user_id, 1)),
+        senderRole: oneOf(row.sender_role, ['admin', 'teacher'], 'teacher'),
+        scopeType: oneOf(row.scope_type, ['class', 'all_students'], 'class'),
+        targetLabel: clip(row.target_label, 180, ''),
+        content: clip(row.content, 2000, ''),
+        totalRecipients: Math.max(0, toInt(row.total_recipients, 0)),
+        sentCount: Math.max(0, toInt(row.sent_count, 0)),
+        failedCount: Math.max(0, toInt(row.failed_count, 0)),
+        status: oneOf(row.status, ['pending', 'sending', 'completed', 'partial', 'failed'], 'pending'),
+        idempotencyKey: clip(row.idempotency_key, 128, `blk_${id}`) || `blk_${id}`,
+        sourceCreatedAtMs: tsToMs(row.created_at, true) ?? nowMs,
+        sourceUpdatedAtMs: tsToMs(row.updated_at, true) ?? nowMs,
+      };
+      setOpt(fields, 'classId', toOptInt(row.class_id));
+      setOpt(fields, 'divisionId', toOptInt(row.division_id));
+      return [
+        {
+          docPath,
+          fields,
+          mutableKeys: ['sentCount', 'failedCount', 'status', 'sourceUpdatedAtMs'],
+        },
+      ];
+    }
+
+    case 'internal_messages': {
+      const fields: Record<string, unknown> = {
+        id,
+        messageUid: safeUid(row.message_uid, id),
+        organizationId: orgId,
+        conversationId: Math.max(1, toInt(row.conversation_id, 1)),
+        senderUserId: Math.max(1, toInt(row.sender_user_id, 1)),
+        senderRole: oneOf(row.sender_role, ['admin', 'teacher', 'student'], 'teacher'),
+        recipientStudentId: Math.max(1, toInt(row.recipient_student_id, 1)),
+        content: clip(row.content, 2000, ''),
+        deliveryStatus: oneOf(row.delivery_status, ['sent', 'delivered', 'read', 'failed'], 'delivered'),
+        sourceCreatedAtMs: tsToMs(row.created_at, true) ?? nowMs,
+      };
+      setOpt(fields, 'bulkGroupId', toOptInt(row.bulk_group_id));
+      const clientReq = clip(row.client_request_id, 128, '');
+      if (clientReq) fields.clientRequestId = clientReq;
+      setOpt(fields, 'readAtMs', tsToMs(row.read_at, false));
+      return [
+        {
+          docPath,
+          fields,
+          mutableKeys: ['deliveryStatus', 'readAtMs'],
+        },
+      ];
+    }
   }
 }
 
@@ -1083,7 +1237,7 @@ export function mapFirestoreDocToSqliteRow(
     case 'organizations':
       return {
         id: toInt(data.id, 1),
-        name: clip(data.name, 140, 'DataPilot Academy'),
+        name: clip(data.name, 140, 'Institute Portal'),
         academic_year: clip(data.academicYear, 40, '2026-2027'),
         settings: jsonStr(data.settings, '{}'),
         created_at: msToSqliteSec(data.sourceCreatedAtMs, true) ?? nowSec,
@@ -1521,6 +1675,97 @@ export function mapFirestoreDocToSqliteRow(
         delivered_at: msToSqliteSec(data.deliveredAtMs, false),
         created_at: msToSqliteSec(data.sourceCreatedAtMs, true) ?? nowSec,
         updated_at: msToSqliteSec(data.sourceUpdatedAtMs, true) ?? nowSec,
+      };
+
+    case 'branding_settings': {
+      const readSafeImageUri = (raw: unknown, maxLen: number): string => {
+        if (typeof raw !== 'string') return '';
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed.length > maxLen) return '';
+        if (
+          trimmed.startsWith('data:image/png;base64,') ||
+          trimmed.startsWith('data:image/jpeg;base64,') ||
+          trimmed.startsWith('data:image/webp;base64,')
+        ) {
+          return trimmed;
+        }
+        return '';
+      };
+      return {
+        id: toInt(data.id, 1),
+        organization_id: toInt(data.organizationId, 1),
+        website_name: clip(data.websiteName, 100, 'Institute Portal'),
+        institute_name: clip(data.instituteName, 140, 'Institute Portal'),
+        short_name: clip(data.shortName, 30, 'Portal'),
+        browser_tab_title: clip(data.browserTabTitle, 120, 'Institute Portal'),
+        logo_data: readSafeImageUri(data.logoData, 420000),
+        logo_mime_type: clip(data.logoMimeType, 60, ''),
+        logo_storage_path: clip(data.logoStoragePath, 512, ''),
+        logo_local_file: '',
+        favicon_data: readSafeImageUri(data.faviconData, 100000),
+        favicon_mime_type: clip(data.faviconMimeType, 60, ''),
+        favicon_storage_path: clip(data.faviconStoragePath, 512, ''),
+        favicon_local_file: '',
+        primary_color: clip(data.primaryColor, 7, '#5B8DEF'),
+        secondary_color: clip(data.secondaryColor, 7, '#55BFA5'),
+        updated_by_user_id: toOptInt(data.updatedByUserId) ?? null,
+        created_at: msToSqliteSec(data.sourceCreatedAtMs, true) ?? nowSec,
+        updated_at: msToSqliteSec(data.sourceUpdatedAtMs, true) ?? nowSec,
+      };
+    }
+
+    case 'message_conversations':
+      return {
+        id: toInt(data.id, 1),
+        organization_id: toInt(data.organizationId, 1),
+        staff_user_id: toInt(data.staffUserId, 1),
+        staff_role: oneOf(data.staffRole, ['admin', 'teacher'], 'teacher'),
+        student_id: toInt(data.studentId, 1),
+        last_message_preview: clip(data.lastMessagePreview, 200, ''),
+        last_message_at: msToSqliteSec(data.lastMessageAtMs, true) ?? nowSec,
+        last_sender_role: oneOf(data.lastSenderRole, ['', 'admin', 'teacher', 'student'], ''),
+        unread_for_staff: Math.max(0, toInt(data.unreadForStaff, 0)),
+        unread_for_student: Math.max(0, toInt(data.unreadForStudent, 0)),
+        created_at: msToSqliteSec(data.sourceCreatedAtMs, true) ?? nowSec,
+        updated_at: msToSqliteSec(data.sourceUpdatedAtMs, true) ?? nowSec,
+      };
+
+    case 'bulk_message_groups':
+      return {
+        id: toInt(data.id, 1),
+        group_uid: clip(data.groupUid, 128, `blk_${toInt(data.id, 1)}`),
+        organization_id: toInt(data.organizationId, 1),
+        sender_user_id: toInt(data.senderUserId, 1),
+        sender_role: oneOf(data.senderRole, ['admin', 'teacher'], 'teacher'),
+        scope_type: oneOf(data.scopeType, ['class', 'all_students'], 'class'),
+        class_id: toOptInt(data.classId) ?? null,
+        division_id: toOptInt(data.divisionId) ?? null,
+        target_label: clip(data.targetLabel, 180, ''),
+        content: clip(data.content, 2000, ''),
+        total_recipients: Math.max(0, toInt(data.totalRecipients, 0)),
+        sent_count: Math.max(0, toInt(data.sentCount, 0)),
+        failed_count: Math.max(0, toInt(data.failedCount, 0)),
+        status: oneOf(data.status, ['pending', 'sending', 'completed', 'partial', 'failed'], 'pending'),
+        idempotency_key: clip(data.idempotencyKey, 128, `blk_${toInt(data.id, 1)}`),
+        created_at: msToSqliteSec(data.sourceCreatedAtMs, true) ?? nowSec,
+        updated_at: msToSqliteSec(data.sourceUpdatedAtMs, true) ?? nowSec,
+      };
+
+    case 'internal_messages':
+      return {
+        id: toInt(data.id, 1),
+        message_uid: clip(data.messageUid, 128, `msg_${toInt(data.id, 1)}`),
+        organization_id: toInt(data.organizationId, 1),
+        conversation_id: toInt(data.conversationId, 1),
+        sender_user_id: toInt(data.senderUserId, 1),
+        sender_role: oneOf(data.senderRole, ['admin', 'teacher', 'student'], 'teacher'),
+        recipient_student_id: toInt(data.recipientStudentId, 1),
+        content: clip(data.content, 2000, ''),
+        delivery_status: oneOf(data.deliveryStatus, ['sent', 'delivered', 'read', 'failed'], 'delivered'),
+        bulk_group_id: toOptInt(data.bulkGroupId) ?? null,
+        client_request_id: data.clientRequestId ? clip(data.clientRequestId, 128) : null,
+        read_at: msToSqliteSec(data.readAtMs, false),
+        created_at: msToSqliteSec(data.sourceCreatedAtMs, true) ?? nowSec,
       };
   }
 }

@@ -48,6 +48,7 @@ interface AttendanceRegisterProps {
   onSelectClassDivision: (classId: number, divisionId: number) => void;
   onGoToAllClasses: () => void;
   onRefreshClasses: () => void;
+  onMessageStudent?: (studentId: number) => void;
 }
 
 function getTodayIso(): string {
@@ -95,6 +96,7 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
   onSelectClassDivision,
   onGoToAllClasses,
   onRefreshClasses,
+  onMessageStudent,
 }) => {
   const activeClass = classes.find((c) => c.id === selectedClassId) || classes[0] || null;
   const activeDivision =
@@ -953,6 +955,18 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
                         >
                           {row.fullName}
                         </button>
+                        {onMessageStudent && (
+                          <button
+                            type="button"
+                            onClick={() => onMessageStudent(row.studentId)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-[#DCE5F5] bg-white hover:bg-[#E8F0FE] text-[10.5px] font-medium text-[#5B8DEF] shrink-0 transition-colors"
+                            title={`Message ${row.fullName}`}
+                            aria-label={`Message ${row.fullName}`}
+                          >
+                            <MessageSquare className="w-3 h-3" />
+                            <span className="hidden sm:inline">Message</span>
+                          </button>
+                        )}
                         <span className="font-mono text-[11px] text-[#64748B]">
                           Roll {row.rollNumber} · {row.divisionName}
                         </span>

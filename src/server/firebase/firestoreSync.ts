@@ -130,10 +130,18 @@ const TEACHER_WRITABLE_TABLES = new Set<string>([
   'activity_logs',
   'reports',
   'sms_notifications',
+  'message_conversations',
+  'bulk_message_groups',
+  'internal_messages',
   'user_profiles',
 ]);
 
-const STUDENT_WRITABLE_TABLES = new Set<string>(['notifications', 'user_profiles']);
+const STUDENT_WRITABLE_TABLES = new Set<string>([
+  'notifications',
+  'message_conversations',
+  'internal_messages',
+  'user_profiles',
+]);
 
 const TABLE_ORDER_INDEX = new Map<string, number>(
   TRACKED_TABLES.map((t, i) => [t, i])
@@ -752,9 +760,32 @@ export async function syncPendingChangesToFirestore(
         continue;
       }
 
-      // Skip other users' profiles for non-admins
+      // Skip other users' profiles and messaging rows for non-admins (admin flush syncs remaining rows)
       if (table === 'user_profiles' && role !== 'admin' && toInt(row.id) !== callerUserId) {
         continue;
+      }
+      if (role === 'teacher') {
+        if (table === 'message_conversations' && toInt(row.staff_user_id) !== callerUserId) {
+          continue;
+        }
+        if (table === 'bulk_message_groups' && toInt(row.sender_user_id) !== callerUserId) {
+          continue;
+        }
+        if (table === 'internal_messages' && toInt(row.sender_user_id) !== callerUserId && item.op === 'insert') {
+          continue;
+        }
+      }
+      if (role === 'student') {
+        const callerStudent = sqlite
+          .prepare('SELECT id FROM students WHERE user_id = ? LIMIT 1')
+          .get(callerUserId) as { id: number } | undefined;
+        const callerStudentId = callerStudent?.id ?? -1;
+        if (table === 'message_conversations' && toInt(row.student_id) !== callerStudentId) {
+          continue;
+        }
+        if (table === 'internal_messages' && toInt(row.recipient_student_id) !== callerStudentId) {
+          continue;
+        }
       }
 
       let photoOverride: PhotoMetadataOverride | undefined;
@@ -1184,6 +1215,18 @@ export async function hydrateFromFirestoreIfNeeded(
       const memberRole = String(memberData.role || 'student');
       const orgRes = await getDocument(caller.idToken, `organizations/${orgId}`);
       if (orgRes.exists && orgRes.data) addDoc('organizations', orgRes.data);
+      const brandRes = await runStructuredQuery(caller.idToken, `organizations/${orgId}`, {
+        from: [{ collectionId: 'brandingSettings' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'organizationId' },
+            op: 'EQUAL',
+            value: { integerValue: String(orgId) },
+          },
+        },
+        limit: 5,
+      });
+      if (brandRes.ok) brandRes.docs.forEach((d) => addDoc('branding_settings', d.data));
       if (userId >= 1) {
         const profRes = await getDocument(caller.idToken, `userProfiles/${userId}`);
         if (profRes.exists && profRes.data) addDoc('user_profiles', profRes.data);
@@ -1339,6 +1382,32 @@ export async function hydrateFromFirestoreIfNeeded(
                 sqlRow.passkey_credentials = existingUser.passkey_credentials;
                 sqlRow.reset_token_hash = existingUser.reset_token_hash;
                 sqlRow.reset_token_expires_at = existingUser.reset_token_expires_at;
+              }
+            }
+
+            // Restore cloud logo/favicon data URIs when present; only preserve local binary when
+            // hydrating an older metadata-only cloud doc that still references the same storage path.
+            if (table === 'branding_settings') {
+              const existingBrand = sqlite
+                .prepare(
+                  'SELECT logo_data, logo_local_file, logo_storage_path, favicon_data, favicon_local_file, favicon_storage_path FROM branding_settings WHERE id = ? LIMIT 1'
+                )
+                .get(id) as Record<string, unknown> | undefined;
+              if (existingBrand) {
+                const incomingLogoPath = String(sqlRow.logo_storage_path || '');
+                const incomingFavPath = String(sqlRow.favicon_storage_path || '');
+                if (!sqlRow.logo_data && incomingLogoPath && incomingLogoPath === String(existingBrand.logo_storage_path || '')) {
+                  sqlRow.logo_data = existingBrand.logo_data || '';
+                  sqlRow.logo_local_file = existingBrand.logo_local_file || '';
+                } else if (sqlRow.logo_data && incomingLogoPath === String(existingBrand.logo_storage_path || '')) {
+                  sqlRow.logo_local_file = existingBrand.logo_local_file || '';
+                }
+                if (!sqlRow.favicon_data && incomingFavPath && incomingFavPath === String(existingBrand.favicon_storage_path || '')) {
+                  sqlRow.favicon_data = existingBrand.favicon_data || '';
+                  sqlRow.favicon_local_file = existingBrand.favicon_local_file || '';
+                } else if (sqlRow.favicon_data && incomingFavPath === String(existingBrand.favicon_storage_path || '')) {
+                  sqlRow.favicon_local_file = existingBrand.favicon_local_file || '';
+                }
               }
             }
 
