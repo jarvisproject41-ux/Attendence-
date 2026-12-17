@@ -19,6 +19,8 @@ export const organizations = sqliteTable('organizations', {
       allowManualCheckInByTeacher: boolean;
       qrPassExpiryDays: number;
       defaultCheckInCutoff: string;
+      registrationLocked?: boolean;
+      registrationLockedAt?: string;
     }>()
     .notNull()
     .default({
@@ -43,8 +45,13 @@ export const userProfiles = sqliteTable('user_profiles', {
   email: text('email').notNull().unique(),
   fullName: text('full_name').notNull(),
   role: text('role').notNull().default('student'), // 'admin' | 'teacher' | 'student'
+  isSuperAdmin: integer('is_super_admin', { mode: 'boolean' }).notNull().default(false),
   passwordHash: text('password_hash'),
   passwordSalt: text('password_salt'),
+  loginCodeHash: text('login_code_hash'),
+  loginCodeSalt: text('login_code_salt'),
+  loginCodeLookupHash: text('login_code_lookup_hash'),
+  createdByUserId: integer('created_by_user_id'),
   passkeyCredentials: text('passkey_credentials', { mode: 'json' })
     .$type<
       Array<{

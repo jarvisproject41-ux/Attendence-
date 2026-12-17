@@ -284,6 +284,7 @@ export function mapSqliteRowToFirestore(
           email: clip(row.email, 254, `user${id}@invalid.local`).toLowerCase(),
           fullName: clip(row.full_name, 160, 'User') || 'User',
           role: oneOf(row.role, ['admin', 'teacher', 'student'], 'student'),
+          isSuperAdmin: toBool(row.is_super_admin, false),
           tokenVersion: Math.max(1, toInt(row.token_version, 1)),
           isActive: toBool(row.is_active, true),
           isDemo: toBool(row.is_demo, false),
@@ -295,14 +296,19 @@ export function mapSqliteRowToFirestore(
           'email',
           'fullName',
           'role',
+          'isSuperAdmin',
+          'createdByUserId',
           'tokenVersion',
           'isActive',
           'isDemo',
           'sourceUpdatedAtMs',
         ],
       };
+      if (row.created_by_user_id !== null && row.created_by_user_id !== undefined) {
+        setOpt(profile.fields, 'createdByUserId', toOptInt(row.created_by_user_id));
+      }
 
-      // Strictly isolated admin-only credential document (salted scrypt hash only; never plaintext).
+      // Strictly isolated admin-only credential document (salted scrypt hashes only; never plaintext).
       const credFields: Record<string, unknown> = {
         userId: id,
         passkeyCredentials: parseJsonMapArray(row.passkey_credentials, 20),
@@ -310,6 +316,11 @@ export function mapSqliteRowToFirestore(
       };
       if (row.password_hash) setOpt(credFields, 'passwordHash', clip(row.password_hash, 256));
       if (row.password_salt) setOpt(credFields, 'passwordSalt', clip(row.password_salt, 128));
+      if (row.login_code_hash) setOpt(credFields, 'loginCodeHash', clip(row.login_code_hash, 256));
+      if (row.login_code_salt) setOpt(credFields, 'loginCodeSalt', clip(row.login_code_salt, 128));
+      if (row.login_code_lookup_hash) {
+        setOpt(credFields, 'loginCodeLookupHash', clip(row.login_code_lookup_hash, 128));
+      }
       if (row.reset_token_hash) setOpt(credFields, 'resetTokenHash', clip(row.reset_token_hash, 256));
       setOpt(credFields, 'resetTokenExpiresAtMs', tsToMs(row.reset_token_expires_at, false));
 
@@ -319,6 +330,9 @@ export function mapSqliteRowToFirestore(
         mutableKeys: [
           'passwordHash',
           'passwordSalt',
+          'loginCodeHash',
+          'loginCodeSalt',
+          'loginCodeLookupHash',
           'resetTokenHash',
           'resetTokenExpiresAtMs',
           'passkeyCredentials',
@@ -1251,8 +1265,15 @@ export function mapFirestoreDocToSqliteRow(
         email: clip(data.email, 254).toLowerCase(),
         full_name: clip(data.fullName, 160, 'User'),
         role: oneOf(data.role, ['admin', 'teacher', 'student'], 'student'),
+        is_super_admin: boolInt(data.isSuperAdmin, false),
         password_hash: credentialData?.passwordHash ? clip(credentialData.passwordHash, 256) : null,
         password_salt: credentialData?.passwordSalt ? clip(credentialData.passwordSalt, 128) : null,
+        login_code_hash: credentialData?.loginCodeHash ? clip(credentialData.loginCodeHash, 256) : null,
+        login_code_salt: credentialData?.loginCodeSalt ? clip(credentialData.loginCodeSalt, 128) : null,
+        login_code_lookup_hash: credentialData?.loginCodeLookupHash
+          ? clip(credentialData.loginCodeLookupHash, 128)
+          : null,
+        created_by_user_id: toOptInt(data.createdByUserId) ?? null,
         passkey_credentials: jsonStr(credentialData?.passkeyCredentials, '[]'),
         reset_token_hash: credentialData?.resetTokenHash ? clip(credentialData.resetTokenHash, 256) : null,
         reset_token_expires_at: msToSqliteSec(credentialData?.resetTokenExpiresAtMs, false),
@@ -1794,5 +1815,10 @@ export const SYSTEM_META_MUTABLE_KEYS = [
   'migratedByUid',
   'migratedByEmail',
   'totalMigrated',
+  'schemaVersion',
+] as const;
+
+export const PUBLIC_REGISTRATION_LOCK_MUTABLE_KEYS = [
+  'lockedAtMs',
   'schemaVersion',
 ] as const;

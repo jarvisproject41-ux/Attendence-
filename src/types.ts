@@ -7,6 +7,7 @@ export type NavTab =
   | 'schedule'
   | 'students'
   | 'teachers'
+  | 'admins'
   | 'messages'
   | 'reports'
   | 'sheets'
@@ -27,10 +28,35 @@ export interface AuthUser {
   email: string;
   fullName: string;
   role: UserRole;
+  isSuperAdmin?: boolean;
+  requiresLoginCode?: boolean;
   organizationId: number;
   teacherId: number | null;
   studentId: number | null;
   teacherPermissions?: TeacherPermissions | null;
+}
+
+export interface AdminAccountItem {
+  id: number;
+  fullName: string;
+  email: string;
+  role: 'admin';
+  isSuperAdmin: boolean;
+  isPermanent: boolean;
+  isActive: boolean;
+  requiresLoginCode: boolean;
+  createdByUserId: number | null;
+  createdByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GeneratedAdminCredentials {
+  adminName: string;
+  loginId: string;
+  password: string | null;
+  loginCode: string | null;
+  mode: 'created' | 'reset';
 }
 
 export interface OrganizationSettings {
@@ -40,6 +66,8 @@ export interface OrganizationSettings {
   allowManualCheckInByTeacher: boolean;
   qrPassExpiryDays: number;
   defaultCheckInCutoff: string;
+  registrationLocked?: boolean;
+  registrationLockedAt?: string;
 }
 
 export interface OrganizationInfo {

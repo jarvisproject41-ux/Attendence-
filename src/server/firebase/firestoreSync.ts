@@ -15,6 +15,7 @@ import {
   commitWrites,
   type FirestoreWrite,
   getDocument,
+  getPublicDocument,
   listDocuments,
   runStructuredQuery,
 } from './firestoreRest.ts';
@@ -28,6 +29,7 @@ import {
   MEMBER_DIRECTORY_MUTABLE_KEYS,
   ORG_SUBCOLLECTIONS,
   type PhotoMetadataOverride,
+  PUBLIC_REGISTRATION_LOCK_MUTABLE_KEYS,
   safeUid,
   SYSTEM_META_MUTABLE_KEYS,
   toBool,
@@ -280,9 +282,9 @@ function buildMemberDirectoryAndAdminOps(
 
   for (const userId of uniqueIds) {
     const profile = sqlite
-      .prepare('SELECT id, uid, email, role, is_active FROM user_profiles WHERE id = ? LIMIT 1')
+      .prepare('SELECT id, uid, email, role, is_super_admin, is_active FROM user_profiles WHERE id = ? LIMIT 1')
       .get(userId) as
-      | { id: number; uid: string; email: string; role: string; is_active: number }
+      | { id: number; uid: string; email: string; role: string; is_super_admin: number; is_active: number }
       | undefined;
     if (!profile) continue;
 
@@ -356,9 +358,9 @@ function buildMemberDirectoryAndAdminOps(
     });
 
     // Only write /admins/{uid} for real Firebase UIDs (not synthetic local_ placeholders)
-    // and only when active admin.
+    // and only when the user is an active Super Admin.
     if (!uid.startsWith('local_')) {
-      if (role === 'admin' && status === 'active') {
+      if (role === 'admin' && toBool(profile.is_super_admin, false) && status === 'active') {
         ops.push({
           docPath: `admins/${uid}`,
           tableName: '_admins',
@@ -711,7 +713,12 @@ export async function syncPendingChangesToFirestore(
     const pending = sqlite
       .prepare('SELECT table_name, row_id, org_id, op, changed_at FROM _fs_changelog')
       .all() as ChangelogRow[];
-    if (pending.length === 0) return summary;
+    if (pending.length === 0) {
+      if (role === 'admin' && getSyncState('registration_lock_synced') !== '1') {
+        await writeCloudRegistrationLockIfNeeded(sqlite, caller, summary);
+      }
+      return summary;
+    }
 
     // Sort parent-before-child for upserts, child-before-parent for deletes
     pending.sort((a, b) => {
@@ -864,6 +871,9 @@ export async function syncPendingChangesToFirestore(
     }
 
     const succeeded = await executeQueuedOps(sqlite, caller, ops, summary);
+    if (role === 'admin' && !summary.quotaExceeded && getSyncState('registration_lock_synced') !== '1') {
+      await writeCloudRegistrationLockIfNeeded(sqlite, caller, summary);
+    }
 
     // Clear _fs_changelog entries ONLY when every doc belonging to that row succeeded
     for (const [key, docPaths] of changelogToDocs.entries()) {
@@ -1025,10 +1035,85 @@ export async function migrateExistingSqliteToFirestore(
         ],
         metaSummary
       );
+      await writeCloudRegistrationLockIfNeeded(sqlite, caller, metaSummary);
     }
 
     return summary;
   });
+}
+
+async function writeCloudRegistrationLockIfNeeded(
+  sqlite: Database.Database,
+  caller: FirebaseCallerContext,
+  summary: SyncSummary
+): Promise<boolean> {
+  if (!FIREBASE_CONFIG.isConfigured || summary.quotaExceeded) return false;
+  if (getSyncState('registration_lock_synced') === '1') return true;
+  const userCount = (
+    sqlite.prepare('SELECT COUNT(*) as n FROM user_profiles').get() as { n: number }
+  ).n;
+  const localLocked = getSyncState('registration_locked') === '1';
+  if (userCount === 0 && !localLocked) return false;
+  if (!localLocked) {
+    setSyncState('registration_locked', '1');
+  }
+  const lockSummary: SyncSummary = { ...summary };
+  const lockSucceeded = await executeQueuedOps(
+    sqlite,
+    caller,
+    [
+      {
+        docPath: 'publicConfig/registration',
+        tableName: '_system_meta',
+        rowId: 2,
+        op: 'upsert',
+        mapped: {
+          docPath: 'publicConfig/registration',
+          fields: {
+            key: 'registration',
+            locked: true,
+            lockedAtMs: Date.now(),
+            schemaVersion: 1,
+          },
+          mutableKeys: PUBLIC_REGISTRATION_LOCK_MUTABLE_KEYS,
+        },
+      },
+    ],
+    lockSummary
+  );
+  if (lockSucceeded.has('publicConfig/registration')) {
+    setSyncState('registration_lock_synced', '1');
+    return true;
+  }
+  return false;
+}
+
+export async function checkCloudRegistrationLock(idToken?: string): Promise<{
+  status: 'locked' | 'unlocked' | 'unconfigured' | 'error';
+  error?: string;
+}> {
+  if (!FIREBASE_CONFIG.isConfigured) {
+    return { status: 'unconfigured' };
+  }
+  try {
+    const res = idToken
+      ? await getDocument(idToken, 'publicConfig/registration')
+      : await getPublicDocument('publicConfig/registration');
+    if (res.exists && res.data && res.data.locked === true) {
+      setSyncState('registration_locked', '1');
+      setSyncState('registration_lock_synced', '1');
+      return { status: 'locked' };
+    }
+    if (res.status === 404) {
+      return { status: 'unlocked' };
+    }
+    return { status: 'error', error: res.error || `HTTP ${res.status}` };
+  } catch (err) {
+    return {
+      status: 'error',
+      error: err instanceof Error ? err.message : 'Unable to reach Firestore',
+    };
+  }
 }
 
 function upsertSqliteRow(
@@ -1207,6 +1292,10 @@ export async function hydrateFromFirestoreIfNeeded(
         }
       }
       if (!memberData) {
+        const lockCheck = await checkCloudRegistrationLock(caller.idToken);
+        if (lockCheck.status === 'locked') {
+          setSyncState('registration_locked', '1');
+        }
         return result;
       }
 
@@ -1373,12 +1462,15 @@ export async function hydrateFromFirestoreIfNeeded(
             if (table === 'user_profiles' && !cred) {
               const existingUser = sqlite
                 .prepare(
-                  'SELECT password_hash, password_salt, passkey_credentials, reset_token_hash, reset_token_expires_at FROM user_profiles WHERE id = ? LIMIT 1'
+                  'SELECT password_hash, password_salt, login_code_hash, login_code_salt, login_code_lookup_hash, passkey_credentials, reset_token_hash, reset_token_expires_at FROM user_profiles WHERE id = ? LIMIT 1'
                 )
                 .get(id) as Record<string, unknown> | undefined;
               if (existingUser) {
                 sqlRow.password_hash = existingUser.password_hash;
                 sqlRow.password_salt = existingUser.password_salt;
+                sqlRow.login_code_hash = existingUser.login_code_hash;
+                sqlRow.login_code_salt = existingUser.login_code_salt;
+                sqlRow.login_code_lookup_hash = existingUser.login_code_lookup_hash;
                 sqlRow.passkey_credentials = existingUser.passkey_credentials;
                 sqlRow.reset_token_hash = existingUser.reset_token_hash;
                 sqlRow.reset_token_expires_at = existingUser.reset_token_expires_at;
@@ -1433,6 +1525,25 @@ export async function hydrateFromFirestoreIfNeeded(
     } finally {
       sqlite.pragma('foreign_keys = ON');
       setSyncTriggersPaused(false);
+    }
+
+    const hydratedUserCount = (
+      sqlite.prepare('SELECT COUNT(*) as n FROM user_profiles').get() as { n: number }
+    ).n;
+    const hydratedOrgRow = sqlite
+      .prepare('SELECT settings FROM organizations ORDER BY id ASC LIMIT 1')
+      .get() as { settings?: string } | undefined;
+    let hydratedOrgLocked = false;
+    if (hydratedOrgRow?.settings) {
+      try {
+        const parsed = JSON.parse(hydratedOrgRow.settings) as { registrationLocked?: boolean };
+        hydratedOrgLocked = parsed?.registrationLocked === true;
+      } catch {
+        // ignore malformed JSON
+      }
+    }
+    if (hydratedUserCount > 0 || hydratedOrgLocked) {
+      setSyncState('registration_locked', '1');
     }
 
     if (isCloudAdmin) {

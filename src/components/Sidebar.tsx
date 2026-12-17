@@ -12,6 +12,7 @@ import {
   LogOut,
   MessageSquare,
   Settings,
+  Shield,
   UserCheck,
   UserCircle,
   X,
@@ -36,6 +37,7 @@ const ALL_NAV_ITEMS: Array<{
   icon: React.FC<{ className?: string }>;
   accent: string;
   roles: Array<'admin' | 'teacher' | 'student'>;
+  superAdminOnly?: boolean;
 }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, accent: 'text-[#5B8DEF]', roles: ['admin', 'teacher'] },
   { id: 'attendance', label: 'Attendance', icon: CheckSquare, accent: 'text-[#55BFA5]', roles: ['admin', 'teacher', 'student'] },
@@ -43,6 +45,7 @@ const ALL_NAV_ITEMS: Array<{
   { id: 'schedule', label: 'Class Schedule', icon: CalendarDays, accent: 'text-[#FFB86B]', roles: ['admin', 'teacher', 'student'] },
   { id: 'students', label: 'Students', icon: GraduationCap, accent: 'text-[#5B8DEF]', roles: ['admin', 'teacher'] },
   { id: 'teachers', label: 'Teachers', icon: UserCheck, accent: 'text-[#55BFA5]', roles: ['admin', 'teacher'] },
+  { id: 'admins', label: 'Manage Admins', icon: Shield, accent: 'text-[#7C5CE6]', roles: ['admin'], superAdminOnly: true },
   { id: 'messages', label: 'Messages', icon: MessageSquare, accent: 'text-[#5B8DEF]', roles: ['admin', 'teacher', 'student'] },
   { id: 'reports', label: 'Reports', icon: BarChart3, accent: 'text-[#FFB86B]', roles: ['admin', 'teacher'] },
   { id: 'sheets', label: 'Google Sheets', icon: FileSpreadsheet, accent: 'text-[#55BFA5]', roles: ['admin'] },
@@ -63,7 +66,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
 }) => {
   const { branding } = useBranding();
-  const items = ALL_NAV_ITEMS.filter((item) => item.roles.includes(user.role));
+  const items = ALL_NAV_ITEMS.filter(
+    (item) => item.roles.includes(user.role) && (!item.superAdminOnly || Boolean(user.isSuperAdmin))
+  );
 
   const navContent = (
     <div className="flex flex-col h-full bg-white border-r border-[#E5ECF8] w-[244px]">
@@ -124,8 +129,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="p-3 border-t border-[#EDF2FC] bg-[#F8FAFF]/60">
         <div className="px-2 py-1.5 mb-1">
           <div className="text-xs font-semibold text-[#263247] truncate">{user.fullName}</div>
-          <div className="text-[11px] text-[#64748B] capitalize truncate">
-            {user.role} · {user.email}
+          <div className="text-[11px] text-[#64748B] truncate">
+            <span className="capitalize">
+              {user.role === 'admin' ? (user.isSuperAdmin ? 'Super Admin' : 'Admin') : user.role}
+            </span>{' '}
+            · {user.email}
           </div>
         </div>
         <button

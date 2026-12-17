@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Palette,
   QrCode,
+  Shield,
   UserCheck,
   UserPlus,
   XCircle,
@@ -65,7 +66,9 @@ interface AdminDashboardViewProps {
   onOpenMessages?: () => void;
   onOpenBranding?: () => void;
   onOpenAttendance: (classId: number, divisionId: number, autoOpenScanner?: boolean) => void;
-  onNavigate: (tab: 'classes' | 'students' | 'teachers' | 'reports' | 'schedule' | 'logs') => void;
+  onNavigate: (
+    tab: 'classes' | 'students' | 'teachers' | 'admins' | 'reports' | 'schedule' | 'logs'
+  ) => void;
 }
 
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
@@ -191,13 +194,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <span>Branding Settings</span>
               </button>
             )}
+            {user.isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => onNavigate('admins')}
+                className="h-10 px-3.5 rounded-xl border border-[#A78BFA]/45 bg-[#A78BFA]/10 hover:bg-[#A78BFA]/20 text-[#4B32A3] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Shield className="w-3.5 h-3.5 text-[#7C5CE6]" />
+                <span>Manage Admins</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onNavigate('teachers')}
               className="h-10 px-3.5 rounded-xl border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] text-[#263247] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
             >
               <UserPlus className="w-3.5 h-3.5 text-[#A78BFA]" />
-              <span>Manage Teachers</span>
+              <span>{user.isSuperAdmin ? 'Manage Teachers' : 'Teachers'}</span>
             </button>
           </div>
         </div>

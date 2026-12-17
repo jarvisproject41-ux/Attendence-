@@ -51,6 +51,20 @@
       },
       "required": ["key", "schemaVersion", "createdAt", "updatedAt"]
     },
+    "PublicRegistrationLock": {
+      "title": "PublicRegistrationLock",
+      "description": "Strictly non-PII permanent lock flag indicating that the initial Super Admin account has been registered and public signup is closed.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 12, "maxLength": 12, "pattern": "^registration$" },
+        "locked": { "type": "boolean" },
+        "lockedAtMs": { "type": "integer" },
+        "schemaVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "locked", "lockedAtMs", "schemaVersion", "createdAt", "updatedAt"]
+    },
     "Organization": {
       "title": "Organization",
       "description": "School or institution workspace profile and attendance policies.",
@@ -77,6 +91,8 @@
         "email": { "type": "string", "format": "email", "maxLength": 254 },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 160 },
         "role": { "type": "string", "enum": ["admin", "teacher", "student"], "maxLength": 16 },
+        "isSuperAdmin": { "type": "boolean" },
+        "createdByUserId": { "type": "integer" },
         "tokenVersion": { "type": "integer" },
         "isActive": { "type": "boolean" },
         "isDemo": { "type": "boolean" },
@@ -89,12 +105,15 @@
     },
     "UserCredential": {
       "title": "UserCredential",
-      "description": "Strictly admin-isolated authentication verifier record (salted scrypt hashes only, never plaintext passwords).",
+      "description": "Strictly admin-isolated authentication verifier record (salted scrypt hashes only, never plaintext passwords or login codes).",
       "type": "object",
       "properties": {
         "userId": { "type": "integer" },
         "passwordHash": { "type": "string", "maxLength": 256 },
         "passwordSalt": { "type": "string", "maxLength": 128 },
+        "loginCodeHash": { "type": "string", "maxLength": 256 },
+        "loginCodeSalt": { "type": "string", "maxLength": 128 },
+        "loginCodeLookupHash": { "type": "string", "maxLength": 128 },
         "resetTokenHash": { "type": "string", "maxLength": 256 },
         "resetTokenExpiresAtMs": { "type": "integer" },
         "passkeyCredentials": { "type": "array" },
@@ -772,6 +791,10 @@
     "/systemMeta/{metaId}": {
       "schema": "SystemMeta",
       "description": "System migration and schema version metadata."
+    },
+    "/publicConfig/{configId}": {
+      "schema": "PublicRegistrationLock",
+      "description": "Non-PII permanent registration lock flag readable during login screen bootstrap."
     },
     "/userProfiles/{profileId}": {
       "schema": "UserProfile",

@@ -132,7 +132,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <div className="text-[11px] text-[#64748B] mt-1 capitalize flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-[#55BFA5]" />
             <span>
-              Role: <strong className="text-[#263247]">{user.role}</strong>
+              Role:{' '}
+              <strong className="text-[#263247]">
+                {user.role === 'admin' ? (user.isSuperAdmin ? 'Super Admin' : 'Admin') : user.role}
+              </strong>
               {organization ? ` · ${displayInstituteName(organization.name, branding)}` : ''}
             </span>
           </div>
@@ -198,65 +201,79 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </form>
 
-      <div className="dp-card p-5 space-y-4">
-        <div>
+      {user.requiresLoginCode ? (
+        <div className="dp-card p-5 space-y-2">
           <h2 className="font-display text-sm font-bold text-[#263247] flex items-center gap-2">
-            <Fingerprint className="w-4 h-4 text-[#A78BFA]" />
-            <span>Device Passkey Authentication</span>
+            <KeyRound className="w-4 h-4 text-[#7C5CE6]" />
+            <span>Unique Login Verification Code</span>
           </h2>
-          <p className="text-xs text-[#64748B] mt-0.5">
-            Register this device&apos;s platform authenticator (fingerprint, Face ID, or PIN) for
-            faster sign-in.
+          <p className="text-xs text-[#64748B] leading-relaxed">
+            Your Admin account requires your assigned Gmail address, password, and unique login
+            verification code every time you sign in. If you need a new code or lose access, ask
+            your Super Admin to regenerate it from <strong className="text-[#263247]">Manage Admins</strong>.
           </p>
         </div>
-
-        {passkeyStatus.supported ? (
-          <div className="space-y-2.5">
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                disabled={!passkeyStatus.createAllowed || passkeyBusy}
-                value={passkeyLabel}
-                onChange={(e) => setPasskeyLabel(e.target.value)}
-                placeholder="Device name (e.g. Android Phone)"
-                className="flex-1 h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF] disabled:bg-[#F8FAFF] disabled:text-[#94A3B8]"
-              />
-              <button
-                type="button"
-                disabled={passkeyBusy || !passkeyStatus.createAllowed}
-                onClick={handleEnrollPasskey}
-                className="h-9 px-4 rounded-xl border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] text-xs font-semibold text-[#5B8DEF] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Fingerprint className="w-4 h-4 text-[#A78BFA]" />
-                <span>{passkeyBusy ? 'Enrolling...' : 'Enroll Passkey'}</span>
-              </button>
-            </div>
-            {!passkeyStatus.createAllowed && passkeyStatus.createBlockedReason && (
-              <p className="text-xs text-[#64748B] bg-[#F8FAFF] border border-[#DCE5F5] rounded-xl px-3 py-2">
-                {passkeyStatus.createBlockedReason}
-              </p>
-            )}
+      ) : (
+        <div className="dp-card p-5 space-y-4">
+          <div>
+            <h2 className="font-display text-sm font-bold text-[#263247] flex items-center gap-2">
+              <Fingerprint className="w-4 h-4 text-[#A78BFA]" />
+              <span>Device Passkey Authentication</span>
+            </h2>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              Register this device&apos;s platform authenticator (fingerprint, Face ID, or PIN) for
+              faster sign-in.
+            </p>
           </div>
-        ) : (
-          <p className="text-xs text-[#64748B]">
-            {passkeyStatus.createBlockedReason ||
-              'WebAuthn passkeys are unavailable in this browser context.'}
-          </p>
-        )}
 
-        {passkeys.length > 0 && (
-          <div className="divide-y divide-[#F1F5FF] border border-[#E5ECF8] rounded-xl overflow-hidden">
-            {passkeys.map((pk) => (
-              <div key={pk.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
-                <span className="font-semibold text-[#263247]">{pk.label}</span>
-                <span className="font-mono text-[#64748B]">
-                  {new Date(pk.createdAt).toLocaleDateString()}
-                </span>
+          {passkeyStatus.supported ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  disabled={!passkeyStatus.createAllowed || passkeyBusy}
+                  value={passkeyLabel}
+                  onChange={(e) => setPasskeyLabel(e.target.value)}
+                  placeholder="Device name (e.g. Android Phone)"
+                  className="flex-1 h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF] disabled:bg-[#F8FAFF] disabled:text-[#94A3B8]"
+                />
+                <button
+                  type="button"
+                  disabled={passkeyBusy || !passkeyStatus.createAllowed}
+                  onClick={handleEnrollPasskey}
+                  className="h-9 px-4 rounded-xl border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] text-xs font-semibold text-[#5B8DEF] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Fingerprint className="w-4 h-4 text-[#A78BFA]" />
+                  <span>{passkeyBusy ? 'Enrolling...' : 'Enroll Passkey'}</span>
+                </button>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+              {!passkeyStatus.createAllowed && passkeyStatus.createBlockedReason && (
+                <p className="text-xs text-[#64748B] bg-[#F8FAFF] border border-[#DCE5F5] rounded-xl px-3 py-2">
+                  {passkeyStatus.createBlockedReason}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs text-[#64748B]">
+              {passkeyStatus.createBlockedReason ||
+                'WebAuthn passkeys are unavailable in this browser context.'}
+            </p>
+          )}
+
+          {passkeys.length > 0 && (
+            <div className="divide-y divide-[#F1F5FF] border border-[#E5ECF8] rounded-xl overflow-hidden">
+              {passkeys.map((pk) => (
+                <div key={pk.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[#263247]">{pk.label}</span>
+                  <span className="font-mono text-[#64748B]">
+                    {new Date(pk.createdAt).toLocaleDateString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

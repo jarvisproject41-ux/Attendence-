@@ -12,9 +12,11 @@ export function getMemorySessionToken(): string | null {
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  data?: unknown;
+  constructor(message: string, status: number, data?: unknown) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -67,7 +69,7 @@ export async function apiRequest<T>(
       typeof data === 'object' && data && 'error' in data
         ? String((data as { error: string }).error)
         : `Request failed (${res.status})`;
-    throw new ApiError(message, res.status);
+    throw new ApiError(message, res.status, data);
   }
 
   if (!isJson && path.startsWith('/api/')) {

@@ -23,6 +23,7 @@ import {
   hashPassword,
   requireAuth,
   requireRole,
+  requireSuperAdmin,
 } from '../auth.ts';
 import { generateCode, logActivity, todayIsoDate } from '../helpers.ts';
 import { buildLockoutKey, clearLoginAttempts } from '../security/loginProtection.ts';
@@ -506,7 +507,7 @@ router.get('/', async (req: AuthRequest, res) => {
   }
 });
 
-router.post('/', requireRole('admin'), sensitiveMutationLimiter, async (req: AuthRequest, res) => {
+router.post('/', requireSuperAdmin, sensitiveMutationLimiter, async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
     const {
@@ -832,7 +833,7 @@ router.patch('/:id', requireRole('admin'), sensitiveMutationLimiter, async (req:
 });
 
 // Admin: Provision a login account for an existing teacher without a linked account
-router.post('/:id/account', requireRole('admin'), sensitiveMutationLimiter, async (req: AuthRequest, res) => {
+router.post('/:id/account', requireSuperAdmin, sensitiveMutationLimiter, async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
     const teacherId = parsePositiveInt(req.params.id, 'teacher ID');
@@ -988,7 +989,7 @@ router.post('/:id/account', requireRole('admin'), sensitiveMutationLimiter, asyn
 // Admin: Reset a teacher's password and immediately revoke older active sessions
 router.post(
   '/:id/account/reset-password',
-  requireRole('admin'),
+  requireSuperAdmin,
   sensitiveMutationLimiter,
   async (req: AuthRequest, res) => {
     try {
@@ -1081,7 +1082,7 @@ router.post(
   }
 );
 
-router.delete('/:id', requireRole('admin'), sensitiveMutationLimiter, async (req: AuthRequest, res) => {
+router.delete('/:id', requireSuperAdmin, sensitiveMutationLimiter, async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
     const teacherId = parsePositiveInt(req.params.id, 'teacher ID');

@@ -36,6 +36,7 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
   onOpenClassRegister,
 }) => {
   const isAdmin = user.role === 'admin';
+  const isSuperAdmin = user.role === 'admin' && Boolean(user.isSuperAdmin);
 
   // Add / Edit Teacher Modal state
   const [showFormModal, setShowFormModal] = useState(false);
@@ -314,7 +315,7 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
           </div>
         </div>
 
-        {isAdmin && (
+        {isSuperAdmin && (
           <button
             type="button"
             onClick={openAddModal}
@@ -468,7 +469,7 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
                       <UserPlus className="w-3.5 h-3.5 text-[#A78BFA]" />
                       <span>Assign Class</span>
                     </button>
-                    {t.accountStatus === 'active' || t.accountStatus === 'deactivated' ? (
+                    {isSuperAdmin && (t.accountStatus === 'active' || t.accountStatus === 'deactivated' ? (
                       <>
                         {confirmResetId === t.id ? (
                           <div className="h-8 px-2 rounded-lg border border-[#DCE5F5] bg-[#F8FAFF] inline-flex items-center gap-1.5 text-[11px]">
@@ -523,7 +524,7 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
                         <KeyRound className="w-3.5 h-3.5" />
                         <span>{accountBusyId === t.id ? 'Creating...' : 'Create Login'}</span>
                       </button>
-                    )}
+                    ))}
                     <button
                       type="button"
                       onClick={() => handleToggleActive(t)}
@@ -535,14 +536,16 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
                     >
                       {t.isActive ? 'Deactivate' : 'Activate'}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(t)}
-                      className="p-1.5 rounded-lg text-[#94A3B8] hover:text-red-600 hover:bg-red-50"
-                      title="Delete teacher"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(t)}
+                        className="p-1.5 rounded-lg text-[#94A3B8] hover:text-red-600 hover:bg-red-50"
+                        title="Delete teacher"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

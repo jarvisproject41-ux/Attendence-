@@ -41,8 +41,13 @@ function initializeSchema(sqlite: Database.Database) {
       email TEXT NOT NULL UNIQUE,
       full_name TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'student',
+      is_super_admin INTEGER NOT NULL DEFAULT 0,
       password_hash TEXT,
       password_salt TEXT,
+      login_code_hash TEXT,
+      login_code_salt TEXT,
+      login_code_lookup_hash TEXT,
+      created_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
       passkey_credentials TEXT NOT NULL DEFAULT '[]',
       reset_token_hash TEXT,
       reset_token_expires_at INTEGER,
@@ -480,6 +485,41 @@ function initializeSchema(sqlite: Database.Database) {
     .all() as Array<{ name: string }>;
   if (!userProfileCols.some((c) => c.name === 'token_version')) {
     sqlite.exec('ALTER TABLE user_profiles ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;');
+  }
+  if (!userProfileCols.some((c) => c.name === 'is_super_admin')) {
+    sqlite.exec('ALTER TABLE user_profiles ADD COLUMN is_super_admin INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!userProfileCols.some((c) => c.name === 'login_code_hash')) {
+    sqlite.exec('ALTER TABLE user_profiles ADD COLUMN login_code_hash TEXT;');
+  }
+  if (!userProfileCols.some((c) => c.name === 'login_code_salt')) {
+    sqlite.exec('ALTER TABLE user_profiles ADD COLUMN login_code_salt TEXT;');
+  }
+  if (!userProfileCols.some((c) => c.name === 'login_code_lookup_hash')) {
+    sqlite.exec('ALTER TABLE user_profiles ADD COLUMN login_code_lookup_hash TEXT;');
+  }
+  if (!userProfileCols.some((c) => c.name === 'created_by_user_id')) {
+    sqlite.exec(
+      'ALTER TABLE user_profiles ADD COLUMN created_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL;'
+    );
+  }
+  sqlite.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS user_profiles_login_code_lookup_idx
+      ON user_profiles (login_code_lookup_hash)
+      WHERE login_code_lookup_hash IS NOT NULL;
+  `);
+
+  // One-time backfill: preserve the original (earliest) admin account as the permanent Super Admin
+  const superAdminCountRow = sqlite
+    .prepare('SELECT COUNT(*) as n FROM user_profiles WHERE is_super_admin = 1')
+    .get() as { n: number };
+  if (superAdminCountRow.n === 0) {
+    const firstAdmin = sqlite
+      .prepare("SELECT id FROM user_profiles WHERE role = 'admin' ORDER BY id ASC LIMIT 1")
+      .get() as { id: number } | undefined;
+    if (firstAdmin) {
+      sqlite.prepare('UPDATE user_profiles SET is_super_admin = 1 WHERE id = ?').run(firstAdmin.id);
+    }
   }
 
   const attendanceCols = sqlite

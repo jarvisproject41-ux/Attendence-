@@ -11,6 +11,7 @@ import { AttendanceRegister } from './components/AttendanceRegister.tsx';
 import { AuthScreen } from './components/AuthScreen.tsx';
 import { ClassesView } from './components/ClassesView.tsx';
 import { GoogleSheetsView } from './components/GoogleSheetsView.tsx';
+import { ManageAdminsView } from './components/ManageAdminsView.tsx';
 import { MessagesView } from './components/MessagesView.tsx';
 import { NotificationsView } from './components/NotificationsView.tsx';
 import { ProfileView } from './components/ProfileView.tsx';
@@ -407,7 +408,9 @@ export default function App() {
               type="button"
               onClick={() => setActiveTab('profile')}
               className="w-8 h-8 rounded-full bg-[#5B8DEF] text-white text-xs font-bold flex items-center justify-center hover:bg-[#4A7CE0] transition-colors shadow-xs"
-              title={`${user.fullName} (${user.role})`}
+              title={`${user.fullName} (${
+                user.role === 'admin' ? (user.isSuperAdmin ? 'Super Admin' : 'Admin') : user.role
+              })`}
             >
               {userInitial}
             </button>
@@ -495,6 +498,10 @@ export default function App() {
               onRefresh={handleRefreshWorkspace}
               onOpenClassRegister={handleOpenAttendanceFor}
             />
+          )}
+
+          {activeTab === 'admins' && user.role === 'admin' && user.isSuperAdmin && (
+            <ManageAdminsView user={user} />
           )}
 
           {activeTab === 'messages' && (

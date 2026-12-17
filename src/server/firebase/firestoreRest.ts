@@ -296,6 +296,38 @@ export async function getDocument(
   return { exists: true, data: fromFirestoreDoc(doc), status: 200 };
 }
 
+export async function getPublicDocument(relativePath: string): Promise<{
+  exists: boolean;
+  data: Record<string, unknown> | null;
+  status: number;
+  error?: string;
+}> {
+  if (!FIREBASE_CONFIG.isConfigured) {
+    return { exists: false, data: null, status: 503, error: 'Firebase not configured' };
+  }
+  try {
+    const url = `${FIRESTORE_API_BASE}/${getFullDocName(relativePath)}`;
+    const res = await fetchWithTimeout(url, { method: 'GET' });
+    if (res.status === 404) {
+      return { exists: false, data: null, status: 404 };
+    }
+    if (!res.ok) {
+      const text = await res.text();
+      const err = classifyError(res.status, text);
+      return { exists: false, data: null, status: res.status, error: err.errorMessage };
+    }
+    const doc = (await res.json()) as FirestoreDocument;
+    return { exists: true, data: fromFirestoreDoc(doc), status: 200 };
+  } catch (err) {
+    return {
+      exists: false,
+      data: null,
+      status: 0,
+      error: err instanceof Error ? err.message : 'Network error reading public Firestore document',
+    };
+  }
+}
+
 export async function listDocuments(
   idToken: string,
   collectionPath: string,

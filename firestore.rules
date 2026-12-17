@@ -176,6 +176,18 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPublicRegistrationLock(data) {
+      return data.keys().hasAll(['key', 'locked', 'lockedAtMs', 'schemaVersion', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['key', 'locked', 'lockedAtMs', 'schemaVersion', 'createdAt', 'updatedAt'])
+        && data.key == 'registration'
+        && data.locked is bool
+        && data.locked == true
+        && isNonNegInt(data.lockedAtMs)
+        && isPosInt(data.schemaVersion)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidOrganization(data) {
       return data.keys().hasAll(['id', 'name', 'academicYear', 'settings', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'name', 'academicYear', 'settings', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
@@ -192,12 +204,14 @@ service cloud.firestore {
 
     function isValidUserProfile(data) {
       return data.keys().hasAll(['id', 'uid', 'email', 'fullName', 'role', 'tokenVersion', 'isActive', 'isDemo', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'uid', 'email', 'fullName', 'role', 'tokenVersion', 'isActive', 'isDemo', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'email', 'fullName', 'role', 'isSuperAdmin', 'createdByUserId', 'tokenVersion', 'isActive', 'isDemo', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
         && isPosInt(data.id)
         && isValidId(data.uid)
         && isStr(data.email, 1, 254)
         && isStr(data.fullName, 1, 160)
         && data.role in ['admin', 'teacher', 'student']
+        && (!('isSuperAdmin' in data) || data.isSuperAdmin is bool)
+        && isOptInt(data, 'createdByUserId')
         && isPosInt(data.tokenVersion)
         && data.isActive is bool
         && data.isDemo is bool
@@ -209,10 +223,13 @@ service cloud.firestore {
 
     function isValidUserCredential(data) {
       return data.keys().hasAll(['userId', 'passkeyCredentials', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['userId', 'passwordHash', 'passwordSalt', 'resetTokenHash', 'resetTokenExpiresAtMs', 'passkeyCredentials', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'passwordHash', 'passwordSalt', 'loginCodeHash', 'loginCodeSalt', 'loginCodeLookupHash', 'resetTokenHash', 'resetTokenExpiresAtMs', 'passkeyCredentials', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
         && isPosInt(data.userId)
         && isOptStr(data, 'passwordHash', 256)
         && isOptStr(data, 'passwordSalt', 128)
+        && isOptStr(data, 'loginCodeHash', 256)
+        && isOptStr(data, 'loginCodeSalt', 128)
+        && isOptStr(data, 'loginCodeLookupHash', 128)
         && isOptStr(data, 'resetTokenHash', 256)
         && isOptInt(data, 'resetTokenExpiresAtMs')
         && isMapList(data.passkeyCredentials, 20)
@@ -859,6 +876,22 @@ service cloud.firestore {
       allow delete: if isVerified() && isValidId(metaId) && isAdmin();
     }
 
+    // Strictly non-PII single-document bootstrap lock flag (boolean locked status only; never emails/UIDs)
+    match /publicConfig/{configId} {
+      allow get: if isValidId(configId) && configId == 'registration';
+      allow list: if false;
+      allow create: if isVerified() && isValidId(configId) && configId == 'registration'
+        && isValidPublicRegistrationLock(incoming())
+        && isCreateTimestamps() && isAdmin();
+      allow update: if isValidPublicRegistrationLock(incoming()) && isVerified() && isValidId(configId) && configId == 'registration'
+        && isUpdateTimestamps()
+        && existing().locked == true && incoming().locked == true
+        && incoming().key == existing().key
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lockedAtMs', 'schemaVersion', 'updatedAt'])
+        && isAdmin();
+      allow delete: if false;
+    }
+
     match /userProfiles/{profileId} {
       allow get: if isVerified() && isNumericId(profileId) && (
         isAdmin()
@@ -873,14 +906,17 @@ service cloud.firestore {
         && string(incoming().id) == profileId && isCreateTimestamps() && isAdmin();
       allow update: if isValidUserProfile(incoming()) && isVerified() && isNumericId(profileId)
         && isUpdateTimestamps() && incoming().id == existing().id && (
-          // Action: Admin updates any non-immutable profile field
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'email', 'fullName', 'role', 'tokenVersion', 'isActive', 'isDemo', 'sourceUpdatedAtMs', 'updatedAt'])) ||
-          // Action: User updates own display name only (never role/isActive/tokenVersion/uid)
+          // Action: Admin updates any non-immutable profile field (permanent Super Admin cannot be demoted or deactivated)
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'email', 'fullName', 'role', 'isSuperAdmin', 'createdByUserId', 'tokenVersion', 'isActive', 'isDemo', 'sourceUpdatedAtMs', 'updatedAt'])
+            && (!('isSuperAdmin' in existing()) || existing().isSuperAdmin != true || (incoming().isSuperAdmin == true && incoming().isActive == true && incoming().role == 'admin'))) ||
+          // Action: User updates own display name only (never role/isSuperAdmin/isActive/tokenVersion/uid)
           (existing().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'sourceUpdatedAtMs', 'updatedAt']))
         );
-      allow delete: if isVerified() && isNumericId(profileId) && isAdmin();
+      allow delete: if isVerified() && isNumericId(profileId) && isAdmin()
+        && (!('isSuperAdmin' in existing()) || existing().isSuperAdmin != true);
 
-      // Strictly admin-isolated password hashes / reset token hashes / passkeys
+      // Strictly admin-isolated password hashes / login code hashes / reset token hashes / passkeys
       match /credentials/{credId} {
         allow get: if isVerified() && isNumericId(profileId) && credId == 'auth' && isAdmin();
         allow list: if isVerified() && isNumericId(profileId) && isAdmin();
@@ -892,9 +928,12 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/userProfiles/$(profileId));
         allow update: if isValidUserCredential(incoming()) && isVerified() && isNumericId(profileId) && credId == 'auth'
           && isUpdateTimestamps() && incoming().userId == existing().userId
-          && incoming().diff(existing()).affectedKeys().hasOnly(['passwordHash', 'passwordSalt', 'resetTokenHash', 'resetTokenExpiresAtMs', 'passkeyCredentials', 'sourceUpdatedAtMs', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['passwordHash', 'passwordSalt', 'loginCodeHash', 'loginCodeSalt', 'loginCodeLookupHash', 'resetTokenHash', 'resetTokenExpiresAtMs', 'passkeyCredentials', 'sourceUpdatedAtMs', 'updatedAt'])
           && isAdmin();
-        allow delete: if isVerified() && isNumericId(profileId) && credId == 'auth' && isAdmin();
+        allow delete: if isVerified() && isNumericId(profileId) && credId == 'auth' && isAdmin()
+          && (!exists(/databases/$(database)/documents/userProfiles/$(profileId))
+            || !('isSuperAdmin' in get(/databases/$(database)/documents/userProfiles/$(profileId)).data)
+            || get(/databases/$(database)/documents/userProfiles/$(profileId)).data.isSuperAdmin != true);
       }
     }
 
@@ -925,6 +964,11 @@ service cloud.firestore {
       allow update: if isValidOrganization(incoming()) && isVerified() && isNumericId(orgId)
         && isUpdateTimestamps() && incoming().id == existing().id
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'academicYear', 'settings', 'sourceUpdatedAtMs', 'updatedAt'])
+        && (
+          !('registrationLocked' in existing().settings)
+          || existing().settings.registrationLocked != true
+          || ('registrationLocked' in incoming().settings && incoming().settings.registrationLocked == true)
+        )
         && isAdmin();
       allow delete: if isVerified() && isNumericId(orgId) && isAdmin();
 

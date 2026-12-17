@@ -15,7 +15,7 @@ import {
   students,
   teachers,
 } from '../../db/schema.ts';
-import { type AuthRequest, requireAuth, requireRole } from '../auth.ts';
+import { type AuthRequest, requireAuth, requireRole, requireSuperAdmin } from '../auth.ts';
 import { seedDemoDataset } from '../demoSeed.ts';
 import { logActivity, todayIsoDate } from '../helpers.ts';
 import {
@@ -375,6 +375,14 @@ router.patch('/settings', requireRole('admin'), sensitiveMutationLimiter, async 
             ),
           }
         : {}),
+      ...(current.settings?.registrationLocked
+        ? {
+            registrationLocked: true,
+            ...(current.settings.registrationLockedAt
+              ? { registrationLockedAt: current.settings.registrationLockedAt }
+              : {}),
+          }
+        : {}),
     };
 
     const parsedName =
@@ -421,7 +429,7 @@ router.patch('/settings', requireRole('admin'), sensitiveMutationLimiter, async 
   }
 });
 
-router.get('/security-events', requireRole('admin'), async (req: AuthRequest, res) => {
+router.get('/security-events', requireSuperAdmin, async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
     const limit = parseBoundedInt(req.query.limit, 1, 250, 100, 'limit');
@@ -436,7 +444,7 @@ router.get('/security-events', requireRole('admin'), async (req: AuthRequest, re
   }
 });
 
-router.post('/demo/seed', requireRole('admin'), sensitiveMutationLimiter, async (req: AuthRequest, res) => {
+router.post('/demo/seed', requireSuperAdmin, sensitiveMutationLimiter, async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
     const result = await seedDemoDataset(
@@ -456,7 +464,7 @@ router.post('/demo/seed', requireRole('admin'), sensitiveMutationLimiter, async 
   }
 });
 
-router.delete('/demo/clear', requireRole('admin'), sensitiveMutationLimiter, async (req: AuthRequest, res) => {
+router.delete('/demo/clear', requireSuperAdmin, sensitiveMutationLimiter, async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
     await db

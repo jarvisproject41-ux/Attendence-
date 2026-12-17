@@ -14,6 +14,7 @@ import {
 } from '../db/schema.ts';
 import { verifyFirebaseTokenSafely } from './security/firebaseGuard.ts';
 import { recordSecurityEvent } from './security/securityEvents.ts';
+import { ValidationError } from './security/validation.ts';
 
 function resolveSessionSecret(): string {
   if (process.env.SESSION_SECRET) {
@@ -53,6 +54,8 @@ export interface AuthUser {
   email: string;
   fullName: string;
   role: 'admin' | 'teacher' | 'student';
+  isSuperAdmin: boolean;
+  requiresLoginCode: boolean;
   organizationId: number;
   teacherId: number | null;
   studentId: number | null;
@@ -118,6 +121,44 @@ export function verifyPassword(
 
 export function sha256(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+const LOGIN_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const LOGIN_CODE_RE = /^[A-Z0-9][A-Z0-9-]{4,30}[A-Z0-9]$/;
+
+export function normalizeLoginCode(value: string): string {
+  return value.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+export function validateAdminLoginCode(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new ValidationError('Login verification code must be a string');
+  }
+  const normalized = normalizeLoginCode(value);
+  if (normalized.length < 6 || normalized.length > 32) {
+    throw new ValidationError('Login verification code must be between 6 and 32 characters');
+  }
+  if (!LOGIN_CODE_RE.test(normalized)) {
+    throw new ValidationError(
+      'Login verification code may contain only letters, numbers, and hyphens'
+    );
+  }
+  return normalized;
+}
+
+export function generateAdminLoginCode(): string {
+  const part = (len: number) => {
+    let out = '';
+    for (let i = 0; i < len; i++) {
+      out += LOGIN_CODE_CHARS[crypto.randomInt(LOGIN_CODE_CHARS.length)];
+    }
+    return out;
+  };
+  return `ADM-${part(4)}-${part(4)}`;
+}
+
+export function hashLoginCodeLookup(normalizedCode: string): string {
+  return sha256(`admin-login-code:v1:${normalizedCode}`);
 }
 
 export function signSessionToken(payload: {
@@ -397,12 +438,17 @@ export async function resolveAuthUser(userId: number): Promise<AuthUser | null> 
     }
   }
 
+  const role = (profile.role as 'admin' | 'teacher' | 'student') || 'student';
+  const isSuperAdmin = role === 'admin' && Boolean(profile.isSuperAdmin);
+
   return {
     id: profile.id,
     uid: profile.uid,
     email: profile.email,
     fullName: profile.fullName,
-    role: (profile.role as 'admin' | 'teacher' | 'student') || 'student',
+    role,
+    isSuperAdmin,
+    requiresLoginCode: role === 'admin' && !isSuperAdmin,
     organizationId: membership.organizationId,
     teacherId,
     studentId,
@@ -522,6 +568,7 @@ export function requireRole(...roles: Array<'admin' | 'teacher' | 'student'>) {
         req,
         details: {
           actualRole: req.authUser.role,
+          isSuperAdmin: req.authUser.isSuperAdmin,
           requiredRoles: roles,
         },
       });
@@ -532,6 +579,31 @@ export function requireRole(...roles: Array<'admin' | 'teacher' | 'student'>) {
     return next();
   };
 }
+
+export const requireSuperAdmin = (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (!req.authUser) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+  if (req.authUser.role !== 'admin' || !req.authUser.isSuperAdmin) {
+    void recordSecurityEvent({
+      organizationId: req.authUser.organizationId,
+      userId: req.authUser.id,
+      email: req.authUser.email,
+      eventType: 'rbac_denied',
+      severity: 'warning',
+      req,
+      details: {
+        actualRole: req.authUser.role,
+        isSuperAdmin: req.authUser.isSuperAdmin,
+        requiredRole: 'super_admin',
+      },
+    });
+    return res.status(403).json({
+      error: 'Access denied. Only the Super Admin can perform this action.',
+    });
+  }
+  return next();
+};
 
 export async function getTeacherAssignedScope(teacherId: number | null) {
   if (!teacherId) {

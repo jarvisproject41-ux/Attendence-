@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Fingerprint, KeyRound, Lock, Mail, User } from 'lucide-react';
-import { apiRequest, setMemorySessionToken } from '../lib/api.ts';
+import { ApiError, apiRequest, setMemorySessionToken } from '../lib/api.ts';
 import { BrandMark, displayInstituteName, useBranding } from '../lib/branding.tsx';
 import { signInWithGoogle } from '../lib/firebase.ts';
 import { getPasskeyStatus, type PasskeyStatus, signInWithDevicePasskey } from '../lib/webauthn.ts';
@@ -13,15 +13,15 @@ interface AuthScreenProps {
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const { branding } = useBranding();
   const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
-  const [hasAdmin, setHasAdmin] = useState<boolean>(true);
-  const [adminRegistrationCodeConfigured, setAdminRegistrationCodeConfigured] =
-    useState<boolean>(false);
+  const [statusChecked, setStatusChecked] = useState<boolean>(false);
+  const [registrationOpen, setRegistrationOpen] = useState<boolean>(false);
   const [orgName, setOrgName] = useState('Institute Portal');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [regRole, setRegRole] = useState<'admin' | 'teacher' | 'student'>('student');
-  const [adminCode, setAdminCode] = useState('');
+  const [loginCode, setLoginCode] = useState('');
+  const [loginCodeRequired, setLoginCodeRequired] = useState(false);
+  const loginCodeInputRef = useRef<HTMLInputElement | null>(null);
   const [resetStage, setResetStage] = useState<'request' | 'confirm'>('request');
   const [resetCode, setResetCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -31,28 +31,50 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [info, setInfo] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     apiRequest<{
       hasAdmin: boolean;
-      adminRegistrationCodeConfigured?: boolean;
+      registrationOpen?: boolean;
+      registrationLocked?: boolean;
+      verificationUnavailable?: boolean;
       organizationName: string;
-    }>('/api/auth/bootstrap-status')
+    }>('/api/auth/bootstrap-status', { cache: 'no-store' })
       .then((res) => {
-        setHasAdmin(res.hasAdmin);
-        setAdminRegistrationCodeConfigured(Boolean(res.adminRegistrationCodeConfigured));
+        if (!active) return;
+        const canRegister =
+          res.registrationOpen === true &&
+          res.registrationLocked !== true &&
+          res.verificationUnavailable !== true;
+        setRegistrationOpen(canRegister);
+        setStatusChecked(true);
         if (res.organizationName) {
           setOrgName(displayInstituteName(res.organizationName, branding));
         }
-        if (!res.hasAdmin) {
+        if (canRegister) {
           setMode('register');
+        } else {
+          setMode((prev) => (prev === 'register' ? 'login' : prev));
+        }
+        if (res.verificationUnavailable) {
+          setInfo(
+            'Unable to verify initial registration status right now. Existing users can sign in below.'
+          );
         }
       })
       .catch((err: unknown) => {
+        if (!active) return;
+        setRegistrationOpen(false);
+        setStatusChecked(true);
+        setMode((prev) => (prev === 'register' ? 'login' : prev));
         setError(
           err instanceof Error
             ? err.message
             : 'Unable to connect to the workspace database.'
         );
       });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -63,14 +85,29 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
     try {
       const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({
+          email,
+          password,
+          ...(loginCode.trim() ? { loginCode: loginCode.trim().toUpperCase() } : {}),
+        }),
       });
       if (!res?.user?.role || !res?.token) {
         throw new Error('Invalid authentication response from server.');
       }
+      setLoginCode('');
+      setLoginCodeRequired(false);
       setMemorySessionToken(res.token);
       onAuthenticated(res.user);
     } catch (err: unknown) {
+      if (
+        err instanceof ApiError &&
+        err.data &&
+        typeof err.data === 'object' &&
+        (err.data as { requiresLoginCode?: unknown }).requiresLoginCode === true
+      ) {
+        setLoginCodeRequired(true);
+        window.setTimeout(() => loginCodeInputRef.current?.focus(), 20);
+      }
       setError(err instanceof Error ? err.message : 'Sign-in failed');
     } finally {
       setLoading(false);
@@ -79,27 +116,40 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!registrationOpen) {
+      setMode('login');
+      setError('Public registration is permanently closed. Please sign in.');
+      return;
+    }
     setError(null);
     setInfo(null);
     setLoading(true);
     try {
-      const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/register', {
+      const res = await apiRequest<{
+        token: string;
+        user: AuthUser;
+        registrationLocked?: boolean;
+      }>('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({
           fullName,
           email,
           password,
-          role: hasAdmin ? regRole : 'admin',
-          organizationName: !hasAdmin ? orgName : undefined,
-          adminCode: hasAdmin && regRole === 'admin' ? adminCode : undefined,
+          organizationName: orgName,
         }),
       });
       if (!res?.user?.role || !res?.token) {
         throw new Error('Invalid registration response from server.');
       }
+      setRegistrationOpen(false);
+      setMode('login');
       setMemorySessionToken(res.token);
       onAuthenticated(res.user);
     } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 403) {
+        setRegistrationOpen(false);
+        setMode('login');
+      }
       setError(err instanceof Error ? err.message : 'Registration failed');
     } finally {
       setLoading(false);
@@ -122,6 +172,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
       setMemorySessionToken(res.token);
       onAuthenticated(res.user);
     } catch (err: unknown) {
+      if (
+        err instanceof ApiError &&
+        err.data &&
+        typeof err.data === 'object' &&
+        (err.data as { requiresLoginCode?: unknown }).requiresLoginCode === true
+      ) {
+        setMode('login');
+        setLoginCodeRequired(true);
+        window.setTimeout(() => loginCodeInputRef.current?.focus(), 20);
+      }
       setError(err instanceof Error ? err.message : 'Google sign-in failed');
     } finally {
       setLoading(false);
@@ -222,20 +282,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
             <h1 className="font-display text-lg font-bold text-[#263247]">
               {mode === 'login'
                 ? `Sign in to ${branding.websiteName}`
-                : mode === 'register'
-                  ? hasAdmin
-                    ? 'Create account'
-                    : 'Set up school administrator'
+                : mode === 'register' && registrationOpen
+                  ? 'Create Super Admin account'
                   : 'Reset password'}
             </h1>
             <p className="text-xs text-[#64748B] mt-1">
               {mode === 'login'
                 ? 'Digital class register, QR passes, and photo verification.'
-                : mode === 'register' && !hasAdmin
-                  ? 'Register the initial Administrator account to initialize your school register.'
-                  : mode === 'register'
-                    ? 'Sign up as an Admin, Teacher, or Student.'
-                    : 'Request a reset code or confirm a code issued by your Administrator.'}
+                : mode === 'register' && registrationOpen
+                  ? 'No users exist yet. The first registered account becomes the Super Admin, and public registration will be permanently closed afterward.'
+                  : 'Request a reset code or confirm a code issued by your Super Admin.'}
             </p>
           </div>
 
@@ -337,6 +393,47 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 </div>
               </div>
 
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-[#263247]">
+                    Unique Login Code
+                  </label>
+                  <span
+                    className={`text-[10.5px] font-medium ${
+                      loginCodeRequired ? 'text-amber-700' : 'text-[#64748B]'
+                    }`}
+                  >
+                    {loginCodeRequired ? 'Required for this Admin' : 'Additional Admins only'}
+                  </span>
+                </div>
+                <div className="relative">
+                  <KeyRound
+                    className={`w-4 h-4 absolute left-3 top-2.5 ${
+                      loginCodeRequired ? 'text-amber-600' : 'text-[#94A3B8]'
+                    }`}
+                  />
+                  <input
+                    ref={loginCodeInputRef}
+                    type="text"
+                    autoComplete="one-time-code"
+                    maxLength={32}
+                    value={loginCode}
+                    onChange={(e) => {
+                      setLoginCode(e.target.value.toUpperCase());
+                      if (loginCodeRequired && e.target.value.trim()) {
+                        setLoginCodeRequired(false);
+                      }
+                    }}
+                    placeholder="e.g. ADM-7K4P-9M2X"
+                    className={`w-full h-9 pl-9 pr-3 text-sm font-mono uppercase rounded-xl focus:outline-none border transition-colors ${
+                      loginCodeRequired
+                        ? 'border-amber-400 bg-amber-50/40 focus:border-amber-500'
+                        : 'border-[#DCE5F5] focus:border-[#5B8DEF]'
+                    }`}
+                  />
+                </div>
+              </div>
+
               <button
                 type="submit"
                 disabled={loading}
@@ -346,8 +443,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               </button>
 
               <p className="text-[11px] text-[#64748B] text-center leading-snug">
-                Students sign in with their registered Gmail address and the password provided by
-                their Administrator.
+                Additional Admins enter Gmail, password, and unique login code. Teachers and
+                students leave the code blank.
               </p>
 
               {passkeyStatus.supported && (
@@ -371,22 +468,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
             </form>
           )}
 
-          {mode === 'register' && (
+          {mode === 'register' && registrationOpen && (
             <form onSubmit={handleRegister} className="space-y-3.5">
-              {!hasAdmin && (
-                <div>
-                  <label className="block text-xs font-medium text-[#263247] mb-1">
-                    School / Organization Name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={orgName}
-                    onChange={(e) => setOrgName(e.target.value)}
-                    className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
-                  />
-                </div>
-              )}
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  School / Organization Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={orgName}
+                  onChange={(e) => setOrgName(e.target.value)}
+                  className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                />
+              </div>
 
               <div>
                 <label className="block text-xs font-medium text-[#263247] mb-1">Full Name</label>
@@ -412,56 +507,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@school.edu"
+                    placeholder="admin@school.edu"
                     className="w-full h-9 pl-9 pr-3 text-sm border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
                   />
                 </div>
               </div>
-
-              {hasAdmin && (
-                <>
-                  <div>
-                    <label className="block text-xs font-medium text-[#263247] mb-1">
-                      Account Role
-                    </label>
-                    <select
-                      value={regRole}
-                      onChange={(e) =>
-                        setRegRole(e.target.value as 'admin' | 'teacher' | 'student')
-                      }
-                      className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl bg-white focus:outline-none focus:border-[#5B8DEF]"
-                    >
-                      <option value="student">Student</option>
-                      <option value="teacher">Teacher</option>
-                      <option value="admin">Admin</option>
-                    </select>
-                  </div>
-
-                  {regRole === 'admin' && (
-                    <div>
-                      <label className="block text-xs font-medium text-[#263247] mb-1">
-                        Admin Registration Code
-                      </label>
-                      <div className="relative">
-                        <KeyRound className="w-4 h-4 text-[#94A3B8] absolute left-3 top-2.5" />
-                        <input
-                          type="password"
-                          required
-                          value={adminCode}
-                          onChange={(e) => setAdminCode(e.target.value)}
-                          placeholder="Enter Admin registration code"
-                          className="w-full h-9 pl-9 pr-3 text-sm border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
-                        />
-                      </div>
-                      {!adminRegistrationCodeConfigured && (
-                        <p className="text-[11px] text-[#64748B] mt-1 leading-snug">
-                          Requires ADMIN_REGISTRATION_CODE to be configured on the server.
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
 
               <div>
                 <label className="block text-xs font-medium text-[#263247] mb-1">Password</label>
@@ -484,11 +534,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 disabled={loading}
                 className="w-full h-9.5 rounded-xl bg-[#5B8DEF] text-white text-sm font-semibold hover:bg-[#4A7CE0] transition-colors disabled:opacity-50 shadow-xs"
               >
-                {loading
-                  ? 'Creating account...'
-                  : hasAdmin
-                    ? 'Register'
-                    : 'Create Admin Account'}
+                {loading ? 'Creating Super Admin...' : 'Register as Super Admin'}
               </button>
             </form>
           )}
@@ -568,20 +614,30 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
           <div className="mt-5 pt-4 border-t border-[#EDF2FC] flex items-center justify-between text-xs text-[#64748B]">
             {mode === 'login' ? (
-              <>
-                <span>Need an account?</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('register');
-                    setError(null);
-                    setInfo(null);
-                  }}
-                  className="font-semibold text-[#5B8DEF] hover:underline"
-                >
-                  Register
-                </button>
-              </>
+              statusChecked && registrationOpen ? (
+                <>
+                  <span>First-time setup?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('register');
+                      setError(null);
+                      setInfo(null);
+                    }}
+                    className="font-semibold text-[#5B8DEF] hover:underline"
+                  >
+                    Register
+                  </button>
+                </>
+              ) : statusChecked ? (
+                <span className="w-full text-center text-[11px] text-[#64748B]">
+                  Public registration is disabled. Contact your Super Admin for an account.
+                </span>
+              ) : (
+                <span className="w-full text-center text-[11px] text-[#94A3B8]">
+                  Checking workspace status...
+                </span>
+              )
             ) : (
               <>
                 <span>Already have an account?</span>

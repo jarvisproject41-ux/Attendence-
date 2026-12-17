@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initDatabase } from './src/db/index.ts';
 import authRoutes from './src/server/routes/authRoutes.ts';
+import adminRoutes from './src/server/routes/adminRoutes.ts';
 import classRoutes from './src/server/routes/classRoutes.ts';
 import scheduleRoutes from './src/server/routes/scheduleRoutes.ts';
 import studentRoutes from './src/server/routes/studentRoutes.ts';
@@ -58,6 +59,7 @@ async function startServer() {
   app.use('/api', firebaseSyncMiddleware);
 
   app.use('/api/auth', authRoutes);
+  app.use('/api/admins', adminRoutes);
   app.use('/api/classes', classRoutes);
   app.use('/api/schedules', scheduleRoutes);
   app.use('/api/students', studentRoutes);

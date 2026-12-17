@@ -31,7 +31,16 @@ export type SecurityEventType =
   | 'teacher_account_created'
   | 'teacher_password_reset'
   | 'branding_updated'
-  | 'bulk_message_sent';
+  | 'bulk_message_sent'
+  | 'super_admin_initialized'
+  | 'registration_blocked'
+  | 'admin_account_created'
+  | 'admin_account_updated'
+  | 'admin_account_deactivated'
+  | 'admin_account_activated'
+  | 'admin_account_deleted'
+  | 'admin_credentials_rotated'
+  | 'admin_login_code_failed';
 
 export function getClientIp(req: Request): string {
   const forwarded = req.headers['x-forwarded-for'];
