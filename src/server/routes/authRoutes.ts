@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { type Request, Router } from 'express';
+import { type Request, type Response, Router } from 'express';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db, getSqliteClient, getSyncState, setSyncState } from '../../db/index.ts';
 import {
@@ -56,6 +56,26 @@ import {
   validatePasswordStrength,
 } from '../security/validation.ts';
 
+type LoginPortalRole = 'teacher' | 'student' | 'admin';
+
+const ALLOWED_PORTAL_ROLES = new Set<string>(['teacher', 'student', 'admin']);
+
+function parseExpectedRole(raw: unknown): LoginPortalRole | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'string') {
+    throw new ValidationError('Invalid login portal role specified.');
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (!ALLOWED_PORTAL_ROLES.has(normalized)) {
+    throw new ValidationError('Invalid login portal role specified.');
+  }
+  return normalized as LoginPortalRole;
+}
+
+function formatPortalRoleLabel(role: LoginPortalRole): string {
+  return role === 'admin' ? 'Admin' : role === 'teacher' ? 'Teacher' : 'Student';
+}
+
 const router = Router();
 const passkeyChallenges = new Map<
   string,
@@ -63,6 +83,7 @@ const passkeyChallenges = new Map<
     challenge: string;
     userId?: number;
     email?: string;
+    expectedRole?: LoginPortalRole;
     rpId: string;
     expectedOrigins: string[];
     exp: number;
@@ -559,10 +580,15 @@ router.post('/register', authSensitiveLimiter, async (req, res) => {
   }
 });
 
-router.post('/login', authLoginLimiter, async (req, res) => {
+async function handlePasswordLogin(
+  req: Request,
+  res: Response,
+  forcedRole?: LoginPortalRole
+) {
   try {
     res.setHeader('Cache-Control', 'no-store');
     const { email, password, loginCode } = req.body || {};
+    const expectedRole = forcedRole ?? parseExpectedRole(req.body?.expectedRole);
     if (!email || !password || typeof password !== 'string') {
       return res.status(400).json({ error: 'Email and password are required' });
     }
@@ -646,6 +672,28 @@ router.post('/login', authLoginLimiter, async (req, res) => {
           attempt.remainingAttempts <= 2
             ? `Invalid email or password (${attempt.remainingAttempts} attempt(s) remaining before temporary lockout).`
             : 'Invalid email or password',
+      });
+    }
+
+    // Enforce portal role separation strictly AFTER password verification so callers cannot
+    // enumerate which portal an email belongs to without valid credentials.
+    if (expectedRole && profile.role !== expectedRole) {
+      await recordSecurityEvent({
+        organizationId: orgId,
+        userId: profile.id,
+        email: normalizedEmail,
+        eventType: 'login_failed',
+        severity: 'warning',
+        req,
+        details: {
+          reason: 'role_portal_mismatch',
+          expectedRole,
+          actualRole: profile.role,
+        },
+      });
+      return res.status(403).json({
+        error: `This account is not authorized for the ${formatPortalRoleLabel(expectedRole)} portal. Please go back and select your assigned portal.`,
+        wrongPortal: true,
       });
     }
 
@@ -737,11 +785,24 @@ router.post('/login', authLoginLimiter, async (req, res) => {
     console.error('Login error:', err);
     res.status(500).json({ error: 'Sign-in failed' });
   }
-});
+}
+
+router.post('/login', authLoginLimiter, (req, res) => handlePasswordLogin(req, res));
+router.post('/teacher/login', authLoginLimiter, (req, res) =>
+  handlePasswordLogin(req, res, 'teacher')
+);
+router.post('/student/login', authLoginLimiter, (req, res) =>
+  handlePasswordLogin(req, res, 'student')
+);
+router.post('/admin/login', authLoginLimiter, (req, res) =>
+  handlePasswordLogin(req, res, 'admin')
+);
 
 router.post('/google', authSensitiveLimiter, async (req, res) => {
   try {
+    res.setHeader('Cache-Control', 'no-store');
     const { idToken } = req.body || {};
+    const expectedRole = parseExpectedRole(req.body?.expectedRole);
     if (!idToken || typeof idToken !== 'string') {
       return res.status(400).json({ error: 'Google ID token is required' });
     }
@@ -818,6 +879,15 @@ router.post('/google', authSensitiveLimiter, async (req, res) => {
           sanitizeText(verified.name || normalizedEmail.split('@')[0], 120) || 'User';
 
         if (state.registrationOpen && !state.registrationLocked) {
+          if (expectedRole && expectedRole !== 'admin') {
+            return {
+              kind: 'error' as const,
+              status: 403 as const,
+              error:
+                'Initial setup must be completed as the first Super Admin through the Admin portal.',
+              wrongPortal: true,
+            };
+          }
           const claim = claimFirstUserAtomically({
             uid: verified.uid,
             email: normalizedEmail,
@@ -852,34 +922,36 @@ router.post('/google', authSensitiveLimiter, async (req, res) => {
         let matchedTeacherId: number | null = null;
         let matchedStudentId: number | null = null;
 
-        if (isBootstrappedOwner) {
+        if (isBootstrappedOwner && (!expectedRole || expectedRole === 'admin')) {
           role = 'admin';
         } else {
-          const [teacherMatch] = await db
-            .select()
-            .from(teachers)
-            .where(
-              and(
-                eq(teachers.organizationId, org.id),
-                sql`lower(${teachers.email}) = ${normalizedEmail}`
+          if (!expectedRole || expectedRole === 'teacher') {
+            const [teacherMatch] = await db
+              .select()
+              .from(teachers)
+              .where(
+                and(
+                  eq(teachers.organizationId, org.id),
+                  sql`lower(${teachers.email}) = ${normalizedEmail}`
+                )
               )
-            )
-            .limit(1);
-          if (teacherMatch) {
-            if (!teacherMatch.isActive) {
-              return {
-                kind: 'error' as const,
-                status: 403 as const,
-                error: 'This teacher account has been deactivated.',
-              };
-            }
-            if (teacherMatch.userId === null) {
-              role = 'teacher';
-              matchedTeacherId = teacherMatch.id;
+              .limit(1);
+            if (teacherMatch) {
+              if (!teacherMatch.isActive) {
+                return {
+                  kind: 'error' as const,
+                  status: 403 as const,
+                  error: 'This teacher account has been deactivated.',
+                };
+              }
+              if (teacherMatch.userId === null) {
+                role = 'teacher';
+                matchedTeacherId = teacherMatch.id;
+              }
             }
           }
 
-          if (!role) {
+          if (!role && (!expectedRole || expectedRole === 'student')) {
             const [studentMatch] = await db
               .select()
               .from(students)
@@ -913,13 +985,24 @@ router.post('/google', authSensitiveLimiter, async (req, res) => {
             eventType: 'registration_blocked',
             severity: 'warning',
             req,
-            details: { method: 'google', reason: 'registration_permanently_closed' },
+            details: {
+              method: 'google',
+              reason: expectedRole ? 'no_matching_portal_record' : 'registration_permanently_closed',
+              ...(expectedRole ? { expectedRole } : {}),
+            },
           });
+          const roleError =
+            expectedRole === 'teacher'
+              ? 'No pre-registered Teacher profile matches this Google email. Please ask your Super Admin to create your Teacher account first.'
+              : expectedRole === 'student'
+                ? 'No pre-registered Student profile matches this Google email. Please ask your School Administrator to create your Student account first.'
+                : expectedRole === 'admin'
+                  ? 'No authorized Admin account matches this Google email. Public registration is permanently closed.'
+                  : 'Public registration is permanently closed. Please ask your Super Admin to create your account first.';
           return {
             kind: 'error' as const,
             status: 403 as const,
-            error:
-              'Public registration is permanently closed. Please ask your Super Admin to create your account first.',
+            error: roleError,
           };
         }
 
@@ -985,6 +1068,47 @@ router.post('/google', authSensitiveLimiter, async (req, res) => {
       if (getSyncState('registration_locked') !== '1') {
         setSyncState('registration_locked', '1');
       }
+      // Check whether a pre-registered teacher email matches an existing student row
+      let matchingActiveTeacher: typeof teachers.$inferSelect | null = null;
+      if (existing.role === 'student' && (!expectedRole || expectedRole === 'teacher')) {
+        const [teacherMatch] = await db
+          .select()
+          .from(teachers)
+          .where(
+            and(
+              eq(teachers.organizationId, org.id),
+              sql`lower(${teachers.email}) = ${normalizedEmail}`
+            )
+          )
+          .limit(1);
+        if (teacherMatch && teacherMatch.isActive) {
+          matchingActiveTeacher = teacherMatch;
+        }
+      }
+      const effectiveExistingRole = matchingActiveTeacher ? 'teacher' : existing.role;
+
+      // Enforce portal role separation BEFORE mutating uid or leaking login-code requirement
+      if (expectedRole && effectiveExistingRole !== expectedRole) {
+        await recordSecurityEvent({
+          organizationId: org.id,
+          userId: existing.id,
+          email: normalizedEmail,
+          eventType: 'login_failed',
+          severity: 'warning',
+          req,
+          details: {
+            method: 'google',
+            reason: 'role_portal_mismatch',
+            expectedRole,
+            actualRole: effectiveExistingRole,
+          },
+        });
+        return res.status(403).json({
+          error: `This Google account is not authorized for the ${formatPortalRoleLabel(expectedRole)} portal. Please go back and select your assigned portal.`,
+          wrongPortal: true,
+        });
+      }
+
       // Prevent additional Admins from bypassing their required unique login verification code via Google
       if (existing.role === 'admin' && !existing.isSuperAdmin) {
         await recordSecurityEvent({
@@ -1008,37 +1132,26 @@ router.post('/google', authSensitiveLimiter, async (req, res) => {
           .set({ uid: verified.uid, updatedAt: new Date() })
           .where(eq(userProfiles.id, existing.id));
       }
-      if (existing.role === 'student') {
-        const [teacherMatch] = await db
-          .select()
-          .from(teachers)
+      if (existing.role === 'student' && matchingActiveTeacher) {
+        const teacherMatch = matchingActiveTeacher;
+        await db
+          .update(userProfiles)
+          .set({ role: 'teacher', updatedAt: new Date() })
+          .where(eq(userProfiles.id, existing.id));
+        await db
+          .update(organizationMembers)
+          .set({ role: 'teacher' })
           .where(
             and(
-              eq(teachers.organizationId, org.id),
-              sql`lower(${teachers.email}) = ${normalizedEmail}`
+              eq(organizationMembers.organizationId, org.id),
+              eq(organizationMembers.userId, existing.id)
             )
-          )
-          .limit(1);
-        if (teacherMatch && teacherMatch.isActive) {
-          await db
-            .update(userProfiles)
-            .set({ role: 'teacher', updatedAt: new Date() })
-            .where(eq(userProfiles.id, existing.id));
-          await db
-            .update(organizationMembers)
-            .set({ role: 'teacher' })
-            .where(
-              and(
-                eq(organizationMembers.organizationId, org.id),
-                eq(organizationMembers.userId, existing.id)
-              )
-            );
-          await db
-            .update(teachers)
-            .set({ userId: existing.id, updatedAt: new Date() })
-            .where(eq(teachers.id, teacherMatch.id));
-          existing = { ...existing, role: 'teacher' };
-        }
+          );
+        await db
+          .update(teachers)
+          .set({ userId: existing.id, updatedAt: new Date() })
+          .where(eq(teachers.id, teacherMatch.id));
+        existing = { ...existing, role: 'teacher' };
       }
     }
 
@@ -1072,6 +1185,12 @@ router.post('/google', authSensitiveLimiter, async (req, res) => {
     const authUser = await resolveAuthUser(existing.id);
     if (!authUser) {
       return res.status(403).json({ error: 'Account or teacher profile is deactivated' });
+    }
+    if (expectedRole && authUser.role !== expectedRole) {
+      return res.status(403).json({
+        error: `This Google account is not authorized for the ${formatPortalRoleLabel(expectedRole)} portal. Please go back and select your assigned portal.`,
+        wrongPortal: true,
+      });
     }
 
     await clearLoginAttempts(buildLockoutKey(normalizedEmail, req));
@@ -1109,6 +1228,9 @@ router.post('/google', authSensitiveLimiter, async (req, res) => {
 
     res.json({ token, user: authUser });
   } catch (err) {
+    if (err instanceof ValidationError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     console.error('Google login error:', err);
     res.status(500).json({ error: 'Google sign-in failed on the server' });
   }
@@ -1478,6 +1600,7 @@ router.post('/passkey/login-challenge', authSensitiveLimiter, async (req, res) =
   try {
     cleanExpiredChallenges();
     const { email } = req.body || {};
+    const expectedRole = parseExpectedRole(req.body?.expectedRole);
     const normalizedEmail = parseEmail(email, true);
     const [profile] = await db
       .select()
@@ -1485,7 +1608,7 @@ router.post('/passkey/login-challenge', authSensitiveLimiter, async (req, res) =
       .where(eq(userProfiles.email, normalizedEmail))
       .limit(1);
 
-    if (!profile) {
+    if (!profile || (expectedRole && profile.role !== expectedRole)) {
       return res.status(404).json({ error: 'No passkeys registered for this account' });
     }
     if (!profile.isActive) {
@@ -1502,6 +1625,7 @@ router.post('/passkey/login-challenge', authSensitiveLimiter, async (req, res) =
       challenge,
       userId: profile.id,
       email: normalizedEmail,
+      ...(expectedRole ? { expectedRole } : {}),
       rpId,
       expectedOrigins,
       exp: Date.now() + 1000 * 60 * 5,
@@ -1597,6 +1721,12 @@ router.post('/passkey/verify', authLoginLimiter, async (req, res) => {
 
     if (!profile || !profile.isActive) {
       return res.status(401).json({ error: 'Account unavailable' });
+    }
+    if (entry.expectedRole && profile.role !== entry.expectedRole) {
+      return res.status(403).json({
+        error: `This account is not authorized for the ${formatPortalRoleLabel(entry.expectedRole)} portal. Please go back and select your assigned portal.`,
+        wrongPortal: true,
+      });
     }
     if (profile.role === 'admin' && !profile.isSuperAdmin) {
       return res.status(403).json({

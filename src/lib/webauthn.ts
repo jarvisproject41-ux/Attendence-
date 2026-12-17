@@ -260,7 +260,10 @@ export async function enrollDevicePasskey(label: string) {
   });
 }
 
-export async function signInWithDevicePasskey(email: string) {
+export async function signInWithDevicePasskey(
+  email: string,
+  expectedRole?: 'teacher' | 'student' | 'admin'
+) {
   const status = getPasskeyStatus();
   if (!status.getAllowed) {
     throw new Error(
@@ -275,7 +278,10 @@ export async function signInWithDevicePasskey(email: string) {
     allowCredentials: Array<{ id: string; type: 'public-key' }>;
   }>('/api/auth/passkey/login-challenge', {
     method: 'POST',
-    body: JSON.stringify({ email }),
+    body: JSON.stringify({
+      email,
+      ...(expectedRole ? { expectedRole } : {}),
+    }),
   });
 
   let assertion: PublicKeyCredential | null = null;
