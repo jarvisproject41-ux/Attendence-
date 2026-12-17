@@ -21,13 +21,20 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { downloadCsv } from '../lib/exportUtils.ts';
-import type { AttendanceRow, AuthUser, ClassItem, SmsDispatchOutcome } from '../types.ts';
+import type {
+  AttendanceRow,
+  AuthUser,
+  ClassItem,
+  GeneratedStudentCredentials,
+  SmsDispatchOutcome,
+} from '../types.ts';
 import { CsvImportModal } from './CsvImportModal.tsx';
 import {
   PhotoVerificationModal,
   type ScanCompletionFeedback,
 } from './PhotoVerificationModal.tsx';
 import { QrPassModal } from './QrPassModal.tsx';
+import { StudentCredentialsModal } from './StudentCredentialsModal.tsx';
 import { StudentDetailModal } from './StudentDetailModal.tsx';
 import { StudentFormModal } from './StudentFormModal.tsx';
 
@@ -128,6 +135,8 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
   const [addPrefillName, setAddPrefillName] = useState('');
   const [detailStudentId, setDetailStudentId] = useState<number | null>(null);
   const [showCsvModal, setShowCsvModal] = useState(false);
+  const [generatedCredentials, setGeneratedCredentials] =
+    useState<GeneratedStudentCredentials | null>(null);
 
   const loadRegister = useCallback(async () => {
     if (!activeClass || !activeDivision) return;
@@ -709,34 +718,58 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
                 {(smsFeedback.smsOutcome?.status === 'sent' ||
                   smsFeedback.smsOutcome?.status === 'delivered') && (
                   <span className="px-1.5 py-0.5 rounded bg-[#55BFA5]/20 text-[#2E856F] font-mono text-[10px]">
-                    PARENT SMS SENT
+                    SMS {smsFeedback.smsOutcome.status.toUpperCase()}
+                  </span>
+                )}
+                {(smsFeedback.smsOutcome?.status === 'pending' ||
+                  smsFeedback.smsOutcome?.status === 'sending') && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#5B8DEF]/15 text-[#4373D6] font-mono text-[10px]">
+                    QUEUED FOR SIM ({smsFeedback.smsOutcome.status.toUpperCase()})
                   </span>
                 )}
               </div>
               {smsFeedback.smsOutcome?.triggered && smsFeedback.smsOutcome.status !== 'failed' && (
                 <div className="text-[#475569] mt-0.5 whitespace-pre-wrap">
-                  Parent ({smsFeedback.smsOutcome.recipientPhone}): &ldquo;
-                  {smsFeedback.smsOutcome.messageBody}&rdquo;
+                  {smsFeedback.smsOutcome.recipientPhone ? (
+                    <>
+                      To {smsFeedback.smsOutcome.recipientPhone}: &ldquo;
+                      {smsFeedback.smsOutcome.messageBody}&rdquo;
+                    </>
+                  ) : null}
+                  {smsFeedback.smsOutcome.status === 'pending' &&
+                    smsFeedback.smsOutcome.gatewayProvider === 'android_sim' && (
+                      <span className="block text-[11px] text-[#64748B] mt-0.5">
+                        {smsFeedback.smsOutcome.gatewayOnline
+                          ? 'Dispatched to your online Android SIM gateway queue.'
+                          : 'Saved as Pending — will send once your Android SIM gateway phone connects.'}
+                      </span>
+                    )}
+                  {smsFeedback.smsOutcome.adminNotified && smsFeedback.smsOutcome.adminPhone && (
+                    <span className="block text-[11px] text-[#64748B] mt-0.5">
+                      Admin alert ({smsFeedback.smsOutcome.adminPhone}):{' '}
+                      {smsFeedback.smsOutcome.adminStatus}
+                    </span>
+                  )}
                 </div>
               )}
               {smsFeedback.smsOutcome?.status === 'failed' && (
                 <div className="text-amber-800 mt-0.5">
-                  Parent SMS could not be sent: {smsFeedback.smsOutcome.errorMessage}
+                  SMS could not be sent: {smsFeedback.smsOutcome.errorMessage}
                 </div>
               )}
               {smsFeedback.smsOutcome?.duplicatePrevented && (
                 <div className="text-[#64748B] mt-0.5">
-                  Parent notification was already recorded for this event today.
+                  Attendance SMS was already recorded for this event today.
                 </div>
               )}
               {smsFeedback.smsOutcome?.disabled && (
                 <div className="text-[#64748B] mt-0.5">
-                  Automatic parent SMS is currently disabled in Settings.
+                  Automatic attendance SMS is currently disabled in Admin Settings.
                 </div>
               )}
               {smsFeedback.smsOutcome?.unverifiedSampleContact && (
                 <div className="text-[#64748B] mt-0.5">
-                  Attendance recorded. Automatic SMS is paused until this student&apos;s parent
+                  Attendance recorded. Parent SMS stays paused until this student&apos;s parent
                   contact is updated and verified.
                 </div>
               )}
@@ -1183,10 +1216,20 @@ export const AttendanceRegister: React.FC<AttendanceRegisterProps> = ({
             setShowAddStudentModal(false);
             setQuickAddName('');
           }}
-          onSaved={() => {
+          onSaved={(credentials) => {
             loadRegister();
             onRefreshClasses();
+            if (credentials) {
+              setGeneratedCredentials(credentials);
+            }
           }}
+        />
+      )}
+
+      {generatedCredentials && (
+        <StudentCredentialsModal
+          credentials={generatedCredentials}
+          onClose={() => setGeneratedCredentials(null)}
         />
       )}
 

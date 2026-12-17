@@ -94,6 +94,8 @@ export function securityHeadersMiddleware(
     'https://identitytoolkit.googleapis.com',
     'https://accounts.google.com',
     'https://*.firebaseio.com',
+    'https://firebasestorage.googleapis.com',
+    'https://*.firebasestorage.app',
   ];
   if (!isProd) {
     connectSources.push('ws:', 'wss:');
@@ -117,7 +119,7 @@ export function securityHeadersMiddleware(
     `script-src ${scriptSources.join(' ')}`,
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
-    "img-src 'self' data: blob: https://*.googleusercontent.com https://*.gstatic.com",
+    "img-src 'self' data: blob: https://*.googleusercontent.com https://*.gstatic.com https://firebasestorage.googleapis.com https://*.firebasestorage.app",
     "media-src 'self' blob: mediastream:",
     `connect-src ${connectSources.join(' ')}`,
     "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",

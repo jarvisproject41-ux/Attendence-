@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Request, Response, NextFunction } from 'express';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   organizationMembers,
@@ -66,6 +66,33 @@ export interface AuthUser {
 
 export interface AuthRequest extends Request {
   authUser?: AuthUser;
+}
+
+const PASSWORD_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const PASSWORD_LOWER = 'abcdefghjkmnpqrstuvwxyz';
+const PASSWORD_DIGITS = '23456789';
+const PASSWORD_SYMBOLS = '@#$%&*!?';
+const PASSWORD_ALL = PASSWORD_UPPER + PASSWORD_LOWER + PASSWORD_DIGITS + PASSWORD_SYMBOLS;
+
+export function generateStrongPassword(length = 12): string {
+  const targetLen = Math.max(12, Math.min(length, 32));
+  const chars: string[] = [
+    PASSWORD_UPPER[crypto.randomInt(PASSWORD_UPPER.length)],
+    PASSWORD_UPPER[crypto.randomInt(PASSWORD_UPPER.length)],
+    PASSWORD_LOWER[crypto.randomInt(PASSWORD_LOWER.length)],
+    PASSWORD_LOWER[crypto.randomInt(PASSWORD_LOWER.length)],
+    PASSWORD_DIGITS[crypto.randomInt(PASSWORD_DIGITS.length)],
+    PASSWORD_DIGITS[crypto.randomInt(PASSWORD_DIGITS.length)],
+    PASSWORD_SYMBOLS[crypto.randomInt(PASSWORD_SYMBOLS.length)],
+  ];
+  while (chars.length < targetLen) {
+    chars.push(PASSWORD_ALL[crypto.randomInt(PASSWORD_ALL.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
 }
 
 export function hashPassword(password: string, existingSalt?: string): {
@@ -284,6 +311,8 @@ export async function resolveAuthUser(userId: number): Promise<AuthUser | null> 
     }
   }
 
+  if (!membership || membership.status !== 'active') return null;
+
   let teacherId: number | null = null;
   let studentId: number | null = null;
   let teacherPermissions: AuthUser['teacherPermissions'] = null;
@@ -336,21 +365,33 @@ export async function resolveAuthUser(userId: number): Promise<AuthUser | null> 
     const [student] = await db
       .select({ id: students.id })
       .from(students)
-      .where(eq(students.userId, profile.id))
+      .where(
+        and(
+          eq(students.userId, profile.id),
+          eq(students.organizationId, membership.organizationId)
+        )
+      )
       .limit(1);
     if (student) {
       studentId = student.id;
-    } else {
+    } else if (profile.email) {
+      const normalizedProfileEmail = profile.email.trim().toLowerCase();
       const [studentByEmail] = await db
         .select({ id: students.id })
         .from(students)
-        .where(eq(students.email, profile.email))
+        .where(
+          and(
+            eq(students.organizationId, membership.organizationId),
+            isNull(students.userId),
+            sql`lower(${students.email}) = ${normalizedProfileEmail}`
+          )
+        )
         .limit(1);
       if (studentByEmail) {
         await db
           .update(students)
-          .set({ userId: profile.id })
-          .where(eq(students.id, studentByEmail.id));
+          .set({ userId: profile.id, updatedAt: new Date() })
+          .where(and(eq(students.id, studentByEmail.id), isNull(students.userId)));
         studentId = studentByEmail.id;
       }
     }

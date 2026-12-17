@@ -1,0 +1,1300 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Phase 3: Hardened Global Primitives (No client claims, strict validation)
+    // =========================================================================
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNumericId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 16 && id.matches('^[1-9][0-9]*$');
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptInt(data, field) {
+      return !(field in data) || data[field] is int;
+    }
+
+    function isPosInt(val) {
+      return val is int && val >= 1;
+    }
+
+    function isNonNegInt(val) {
+      return val is int && val >= 0;
+    }
+
+    function isIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isCreateTimestamps() {
+      return incoming().createdAt == request.time && incoming().updatedAt == request.time;
+    }
+
+    function isUpdateTimestamps() {
+      return incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+    }
+
+    function isIntList(val, maxSize) {
+      return val is list && val.size() <= maxSize && (val.size() == 0 || val[0] is int);
+    }
+
+    function isStrList(val, maxSize) {
+      return val is list && val.size() <= maxSize && (val.size() == 0 || val[0] is string);
+    }
+
+    function isMapList(val, maxSize) {
+      return val is list && val.size() <= maxSize && (val.size() == 0 || val[0] is map);
+    }
+
+    // Trusted Admin Check: bootstrapped runtime owner (verified email) OR /admins/{uid}
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email.lower() == 'aritrapatra7278@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        isBootstrappedAdmin()
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Trusted Member Directory Lookup (written strictly by Admin)
+    function hasMemberDoc() {
+      return isVerified() && exists(/databases/$(database)/documents/memberDirectory/$(request.auth.uid));
+    }
+
+    function memberDoc() {
+      return get(/databases/$(database)/documents/memberDirectory/$(request.auth.uid)).data;
+    }
+
+    function isActiveMemberOfOrg(orgId) {
+      return hasMemberDoc()
+        && memberDoc().status == 'active'
+        && string(memberDoc().organizationId) == orgId;
+    }
+
+    function isOrgTeacher(orgId) {
+      return isActiveMemberOfOrg(orgId) && memberDoc().role == 'teacher';
+    }
+
+    function isOrgStudent(orgId) {
+      return isActiveMemberOfOrg(orgId) && memberDoc().role == 'student';
+    }
+
+    function orgExists(orgId) {
+      return exists(/databases/$(database)/documents/organizations/$(orgId));
+    }
+
+    function orgExistsAfter(orgId) {
+      return existsAfter(/databases/$(database)/documents/organizations/$(orgId));
+    }
+
+    function teacherOwnsClass(classId) {
+      return classId in memberDoc().assignedClassIds;
+    }
+
+    // =========================================================================
+    // Phase 4: Validation Blueprints (verbatim maxLength from firebase-blueprint.json)
+    // =========================================================================
+
+    function isValidAdminGrant(data) {
+      return data.keys().hasAll(['uid', 'email', 'organizationId', 'userId', 'grantedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'organizationId', 'userId', 'grantedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isStr(data.email, 1, 254)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.userId)
+        && isStr(data.grantedBy, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberDirectoryEntry(data) {
+      return data.keys().hasAll(['uid', 'userId', 'email', 'organizationId', 'role', 'status', 'assignedClassIds', 'assignedDivisionIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'userId', 'email', 'organizationId', 'role', 'status', 'teacherId', 'studentId', 'assignedClassIds', 'assignedDivisionIds', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isPosInt(data.userId)
+        && isStr(data.email, 1, 254)
+        && isPosInt(data.organizationId)
+        && data.role in ['admin', 'teacher', 'student']
+        && data.status in ['active', 'inactive', 'suspended']
+        && isOptInt(data, 'teacherId')
+        && isOptInt(data, 'studentId')
+        && isIntList(data.assignedClassIds, 100)
+        && isIntList(data.assignedDivisionIds, 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSystemMeta(data) {
+      return data.keys().hasAll(['key', 'schemaVersion', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['key', 'migratedAtMs', 'migratedByUid', 'migratedByEmail', 'totalMigrated', 'schemaVersion', 'createdAt', 'updatedAt'])
+        && isStr(data.key, 1, 64) && data.key.matches('^[a-zA-Z0-9_\\-]+$')
+        && isOptInt(data, 'migratedAtMs')
+        && isOptStr(data, 'migratedByUid', 128)
+        && isOptStr(data, 'migratedByEmail', 254)
+        && isOptInt(data, 'totalMigrated')
+        && isPosInt(data.schemaVersion)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrganization(data) {
+      return data.keys().hasAll(['id', 'name', 'academicYear', 'settings', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'academicYear', 'settings', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isStr(data.name, 1, 140)
+        && isStr(data.academicYear, 1, 40)
+        && data.settings is map
+        && data.settings.size() <= 30
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['id', 'uid', 'email', 'fullName', 'role', 'tokenVersion', 'isActive', 'isDemo', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'email', 'fullName', 'role', 'tokenVersion', 'isActive', 'isDemo', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isValidId(data.uid)
+        && isStr(data.email, 1, 254)
+        && isStr(data.fullName, 1, 160)
+        && data.role in ['admin', 'teacher', 'student']
+        && isPosInt(data.tokenVersion)
+        && data.isActive is bool
+        && data.isDemo is bool
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserCredential(data) {
+      return data.keys().hasAll(['userId', 'passkeyCredentials', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'passwordHash', 'passwordSalt', 'resetTokenHash', 'resetTokenExpiresAtMs', 'passkeyCredentials', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.userId)
+        && isOptStr(data, 'passwordHash', 256)
+        && isOptStr(data, 'passwordSalt', 128)
+        && isOptStr(data, 'resetTokenHash', 256)
+        && isOptInt(data, 'resetTokenExpiresAtMs')
+        && isMapList(data.passkeyCredentials, 20)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrganizationMember(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'userId', 'role', 'status', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'userId', 'role', 'status', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.userId)
+        && data.role in ['admin', 'teacher', 'student']
+        && data.status in ['active', 'inactive', 'suspended']
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolClass(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'name', 'academicYear', 'capacity', 'description', 'isDemo', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'name', 'academicYear', 'capacity', 'description', 'isDemo', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isStr(data.name, 1, 120)
+        && isStr(data.academicYear, 0, 40)
+        && isNonNegInt(data.capacity)
+        && isStr(data.description, 0, 500)
+        && data.isDemo is bool
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDivision(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'classId', 'name', 'capacity', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'classId', 'name', 'capacity', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.classId)
+        && isStr(data.name, 1, 60)
+        && isNonNegInt(data.capacity)
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'name', 'code', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'name', 'code', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isStr(data.name, 1, 120)
+        && isStr(data.code, 0, 40)
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacher(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'teacherCode', 'fullName', 'email', 'phone', 'subjectsList', 'canMarkAttendance', 'canScanQr', 'canManualVerify', 'isActive', 'isDemo', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'userId', 'teacherCode', 'fullName', 'email', 'phone', 'subjectsList', 'canMarkAttendance', 'canScanQr', 'canManualVerify', 'isActive', 'isDemo', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isOptInt(data, 'userId')
+        && isStr(data.teacherCode, 1, 60)
+        && isStr(data.fullName, 1, 160)
+        && isStr(data.email, 0, 254)
+        && isStr(data.phone, 0, 40)
+        && isStrList(data.subjectsList, 50)
+        && data.canMarkAttendance is bool
+        && data.canScanQr is bool
+        && data.canManualVerify is bool
+        && data.isActive is bool
+        && data.isDemo is bool
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherAssignment(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'teacherId', 'classId', 'subjectName', 'isClassTeacher', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'teacherId', 'classId', 'divisionId', 'subjectId', 'subjectName', 'isClassTeacher', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.teacherId)
+        && isPosInt(data.classId)
+        && isOptInt(data, 'divisionId')
+        && isOptInt(data, 'subjectId')
+        && isStr(data.subjectName, 0, 120)
+        && data.isClassTeacher is bool
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClassSchedule(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'classId', 'divisionId', 'subjectName', 'teacherId', 'weekday', 'startTime', 'endTime', 'roomNumber', 'isDemo', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'classId', 'divisionId', 'subjectId', 'subjectName', 'teacherId', 'weekday', 'startTime', 'endTime', 'roomNumber', 'isDemo', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.classId)
+        && isPosInt(data.divisionId)
+        && isOptInt(data, 'subjectId')
+        && isStr(data.subjectName, 1, 120)
+        && isPosInt(data.teacherId)
+        && data.weekday is int && data.weekday >= 0 && data.weekday <= 6
+        && isStr(data.startTime, 1, 10)
+        && isStr(data.endTime, 1, 10)
+        && isStr(data.roomNumber, 0, 40)
+        && data.isDemo is bool
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'studentCode', 'fullName', 'rollNumber', 'classId', 'divisionId', 'email', 'phone', 'fatherName', 'motherName', 'guardianName', 'guardianContact', 'alternateMobile', 'whatsappNumber', 'emergencyContact', 'gender', 'bloodGroup', 'admissionDate', 'address', 'city', 'state', 'pinCode', 'dateOfBirth', 'admissionNumber', 'notes', 'photoConsent', 'isSampleRecord', 'contactVerified', 'isDemo', 'isActive', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'studentCode', 'userId', 'fullName', 'rollNumber', 'classId', 'divisionId', 'email', 'phone', 'fatherName', 'motherName', 'guardianName', 'guardianContact', 'alternateMobile', 'whatsappNumber', 'emergencyContact', 'gender', 'bloodGroup', 'admissionDate', 'address', 'city', 'state', 'pinCode', 'dateOfBirth', 'admissionNumber', 'notes', 'photoConsent', 'photoConsentAtMs', 'isSampleRecord', 'contactVerified', 'isDemo', 'isActive', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isStr(data.studentCode, 1, 60)
+        && isOptInt(data, 'userId')
+        && isStr(data.fullName, 1, 180)
+        && isStr(data.rollNumber, 1, 40)
+        && isPosInt(data.classId)
+        && isPosInt(data.divisionId)
+        && isStr(data.email, 0, 254)
+        && isStr(data.phone, 0, 40)
+        && isStr(data.fatherName, 0, 160)
+        && isStr(data.motherName, 0, 160)
+        && isStr(data.guardianName, 0, 160)
+        && isStr(data.guardianContact, 0, 40)
+        && isStr(data.alternateMobile, 0, 40)
+        && isStr(data.whatsappNumber, 0, 40)
+        && isStr(data.emergencyContact, 0, 40)
+        && isStr(data.gender, 0, 40)
+        && isStr(data.bloodGroup, 0, 16)
+        && isStr(data.admissionDate, 0, 20)
+        && isStr(data.address, 0, 500)
+        && isStr(data.city, 0, 100)
+        && isStr(data.state, 0, 100)
+        && isStr(data.pinCode, 0, 20)
+        && isStr(data.dateOfBirth, 0, 20)
+        && isStr(data.admissionNumber, 0, 60)
+        && isStr(data.notes, 0, 1000)
+        && data.photoConsent is bool
+        && isOptInt(data, 'photoConsentAtMs')
+        && data.isSampleRecord is bool
+        && data.contactVerified is bool
+        && data.isDemo is bool
+        && data.isActive is bool
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentPhoto(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'studentId', 'mimeType', 'storagePath', 'storageBucket', 'storageStatus', 'sizeBytes', 'contentHash', 'consentGiven', 'consentBy', 'retentionDays', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'studentId', 'mimeType', 'storagePath', 'storageBucket', 'storageStatus', 'sizeBytes', 'contentHash', 'consentGiven', 'consentBy', 'retentionDays', 'capturedByUserId', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.studentId)
+        && isStr(data.mimeType, 1, 60)
+        && isStr(data.storagePath, 0, 512)
+        && isStr(data.storageBucket, 0, 160)
+        && data.storageStatus in ['uploaded', 'pending_bucket', 'pending_auth']
+        && isNonNegInt(data.sizeBytes)
+        && isStr(data.contentHash, 0, 128)
+        && data.consentGiven is bool
+        && isStr(data.consentBy, 0, 160)
+        && isNonNegInt(data.retentionDays)
+        && isOptInt(data, 'capturedByUserId')
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentQrPass(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'studentId', 'tokenHash', 'tokenValue', 'status', 'issuedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'studentId', 'tokenHash', 'tokenValue', 'status', 'issuedAtMs', 'revokedAtMs', 'lastScannedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.studentId)
+        && isStr(data.tokenHash, 1, 128)
+        && isStr(data.tokenValue, 1, 128)
+        && data.status in ['active', 'revoked']
+        && isNonNegInt(data.issuedAtMs)
+        && isOptInt(data, 'revokedAtMs')
+        && isOptInt(data, 'lastScannedAtMs')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceSession(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'classId', 'divisionId', 'attendanceDate', 'qrSessionToken', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'classId', 'divisionId', 'attendanceDate', 'qrSessionToken', 'createdByUserId', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.classId)
+        && isPosInt(data.divisionId)
+        && isIsoDate(data.attendanceDate)
+        && isStr(data.qrSessionToken, 1, 200)
+        && isOptInt(data, 'createdByUserId')
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'sessionId', 'studentId', 'classId', 'divisionId', 'attendanceDate', 'status', 'checkOutMethod', 'verificationMethod', 'verificationStatus', 'notes', 'isDemo', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'sessionId', 'studentId', 'classId', 'divisionId', 'attendanceDate', 'status', 'checkInTimeMs', 'checkOutTimeMs', 'checkOutMethod', 'checkOutByUserId', 'verificationMethod', 'verificationStatus', 'markedByUserId', 'teacherId', 'notes', 'isDemo', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.sessionId)
+        && isPosInt(data.studentId)
+        && isPosInt(data.classId)
+        && isPosInt(data.divisionId)
+        && isIsoDate(data.attendanceDate)
+        && data.status in ['present', 'absent', 'not_checked_in']
+        && isOptInt(data, 'checkInTimeMs')
+        && isOptInt(data, 'checkOutTimeMs')
+        && isStr(data.checkOutMethod, 0, 64)
+        && isOptInt(data, 'checkOutByUserId')
+        && isStr(data.verificationMethod, 0, 64)
+        && isStr(data.verificationStatus, 0, 32)
+        && isOptInt(data, 'markedByUserId')
+        && isOptInt(data, 'teacherId')
+        && isStr(data.notes, 0, 1000)
+        && data.isDemo is bool
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPhotoVerificationRecord(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'studentId', 'attendanceDate', 'storagePath', 'storageBucket', 'storageStatus', 'sizeBytes', 'contentHash', 'verificationResult', 'rejectionReason', 'verifiedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'studentId', 'attendanceDate', 'qrPassId', 'storagePath', 'storageBucket', 'storageStatus', 'sizeBytes', 'contentHash', 'verificationResult', 'rejectionReason', 'verifiedByUserId', 'teacherId', 'verifiedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.studentId)
+        && isIsoDate(data.attendanceDate)
+        && isOptInt(data, 'qrPassId')
+        && isStr(data.storagePath, 0, 512)
+        && isStr(data.storageBucket, 0, 160)
+        && data.storageStatus in ['uploaded', 'pending_bucket', 'pending_auth']
+        && isNonNegInt(data.sizeBytes)
+        && isStr(data.contentHash, 0, 128)
+        && data.verificationResult in ['confirmed', 'rejected']
+        && isStr(data.rejectionReason, 0, 500)
+        && isOptInt(data, 'verifiedByUserId')
+        && isOptInt(data, 'teacherId')
+        && isNonNegInt(data.verifiedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidManualIdVerification(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'studentId', 'attendanceDate', 'idDocumentType', 'reason', 'verifiedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'studentId', 'attendanceDate', 'idDocumentType', 'reason', 'verifiedByUserId', 'teacherId', 'verifiedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.studentId)
+        && isIsoDate(data.attendanceDate)
+        && isStr(data.idDocumentType, 1, 80)
+        && isStr(data.reason, 1, 500)
+        && isOptInt(data, 'verifiedByUserId')
+        && isOptInt(data, 'teacherId')
+        && isNonNegInt(data.verifiedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGoogleConnection(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'userId', 'googleEmail', 'status', 'connectedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'userId', 'googleEmail', 'status', 'connectedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isPosInt(data.userId)
+        && isStr(data.googleEmail, 1, 254)
+        && data.status in ['connected', 'disconnected']
+        && isNonNegInt(data.connectedAtMs)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConnectedSpreadsheet(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'spreadsheetId', 'spreadsheetName', 'worksheetName', 'columnMapping', 'status', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'connectionId', 'spreadsheetId', 'spreadsheetName', 'worksheetName', 'columnMapping', 'lastSyncedAtMs', 'status', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isOptInt(data, 'connectionId')
+        && isStr(data.spreadsheetId, 1, 128)
+        && isStr(data.spreadsheetName, 1, 250)
+        && isStr(data.worksheetName, 1, 160)
+        && data.columnMapping is map
+        && data.columnMapping.size() <= 100
+        && isOptInt(data, 'lastSyncedAtMs')
+        && isStr(data.status, 1, 32)
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidImportHistory(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'source', 'fileName', 'totalRows', 'importedCount', 'skippedCount', 'errorCount', 'errors', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'userId', 'source', 'fileName', 'totalRows', 'importedCount', 'skippedCount', 'errorCount', 'errors', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isOptInt(data, 'userId')
+        && isStr(data.source, 1, 40)
+        && isStr(data.fileName, 1, 255)
+        && isNonNegInt(data.totalRows)
+        && isNonNegInt(data.importedCount)
+        && isNonNegInt(data.skippedCount)
+        && isNonNegInt(data.errorCount)
+        && isStrList(data.errors, 200)
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyncHistory(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'rowsSynced', 'duplicateCount', 'errorCount', 'status', 'errorLog', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'spreadsheetRecordId', 'userId', 'rowsSynced', 'duplicateCount', 'errorCount', 'status', 'errorLog', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isOptInt(data, 'spreadsheetRecordId')
+        && isOptInt(data, 'userId')
+        && isNonNegInt(data.rowsSynced)
+        && isNonNegInt(data.duplicateCount)
+        && isNonNegInt(data.errorCount)
+        && isStr(data.status, 1, 40)
+        && isStr(data.errorLog, 0, 4000)
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReportRecord(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'reportType', 'title', 'filters', 'format', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'userId', 'reportType', 'title', 'filters', 'format', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isOptInt(data, 'userId')
+        && isStr(data.reportType, 1, 80)
+        && isStr(data.title, 1, 240)
+        && data.filters is map
+        && data.filters.size() <= 50
+        && isStr(data.format, 1, 24)
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'userName', 'action', 'entityType', 'entityId', 'referenceText', 'verificationMethod', 'result', 'details', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'userId', 'userName', 'action', 'entityType', 'entityId', 'referenceText', 'verificationMethod', 'result', 'details', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isOptInt(data, 'userId')
+        && isStr(data.userName, 1, 160)
+        && isStr(data.action, 1, 160)
+        && isStr(data.entityType, 1, 80)
+        && isStr(data.entityId, 0, 120)
+        && isStr(data.referenceText, 0, 500)
+        && isStr(data.verificationMethod, 0, 80)
+        && isStr(data.result, 1, 60)
+        && data.details is map
+        && data.details.size() <= 50
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'type', 'title', 'message', 'isRead', 'metadata', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'userId', 'type', 'title', 'message', 'isRead', 'metadata', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isOptInt(data, 'userId')
+        && isStr(data.type, 1, 64)
+        && isStr(data.title, 1, 240)
+        && isStr(data.message, 0, 2000)
+        && data.isRead is bool
+        && data.metadata is map
+        && data.metadata.size() <= 50
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuthLockout(data) {
+      return data.keys().hasAll(['id', 'identifierKey', 'failedAttempts', 'lastIp', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'identifierKey', 'failedAttempts', 'lastFailedAtMs', 'lockedUntilMs', 'lastIp', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isStr(data.identifierKey, 1, 256)
+        && isNonNegInt(data.failedAttempts)
+        && isOptInt(data, 'lastFailedAtMs')
+        && isOptInt(data, 'lockedUntilMs')
+        && isStr(data.lastIp, 0, 80)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSecurityEvent(data) {
+      return data.keys().hasAll(['id', 'email', 'eventType', 'severity', 'ipAddress', 'userAgent', 'path', 'method', 'details', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'userId', 'email', 'eventType', 'severity', 'ipAddress', 'userAgent', 'path', 'method', 'details', 'sourceCreatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isOptInt(data, 'organizationId')
+        && isOptInt(data, 'userId')
+        && isStr(data.email, 0, 254)
+        && isStr(data.eventType, 1, 80)
+        && data.severity in ['info', 'warning', 'error', 'critical']
+        && isStr(data.ipAddress, 0, 80)
+        && isStr(data.userAgent, 0, 500)
+        && isStr(data.path, 0, 300)
+        && isStr(data.method, 0, 16)
+        && data.details is map
+        && data.details.size() <= 50
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSmsSettings(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'enabled', 'gatewayProvider', 'senderId', 'countryCode', 'adminMobileNumber', 'parentNotificationsEnabled', 'adminNotificationsEnabled', 'androidGatewayConnectionMode', 'androidGatewayEndpointUrl', 'androidGatewayTokenHash', 'androidGatewayDeviceName', 'androidGatewayLastError', 'dltEntityId', 'dltCheckInTemplateId', 'dltCheckOutTemplateId', 'checkInMessageTemplate', 'checkOutMessageTemplate', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'enabled', 'gatewayProvider', 'senderId', 'countryCode', 'adminMobileNumber', 'parentNotificationsEnabled', 'adminNotificationsEnabled', 'androidGatewayConnectionMode', 'androidGatewayEndpointUrl', 'androidGatewayTokenHash', 'androidGatewayDeviceName', 'androidGatewayLastSeenAtMs', 'androidGatewayLastError', 'androidGatewayBattery', 'dltEntityId', 'dltCheckInTemplateId', 'dltCheckOutTemplateId', 'checkInMessageTemplate', 'checkOutMessageTemplate', 'updatedByUserId', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && data.enabled is bool
+        && data.gatewayProvider in ['android_sim', 'msg91', 'fast2sms', 'twilio', 'custom_dlt_webhook']
+        && isStr(data.senderId, 0, 64)
+        && isStr(data.countryCode, 0, 10)
+        && isStr(data.adminMobileNumber, 0, 40)
+        && data.parentNotificationsEnabled is bool
+        && data.adminNotificationsEnabled is bool
+        && data.androidGatewayConnectionMode in ['agent_polling', 'http_push']
+        && isStr(data.androidGatewayEndpointUrl, 0, 500)
+        && isStr(data.androidGatewayTokenHash, 0, 128)
+        && isStr(data.androidGatewayDeviceName, 0, 120)
+        && isOptInt(data, 'androidGatewayLastSeenAtMs')
+        && isStr(data.androidGatewayLastError, 0, 500)
+        && isOptInt(data, 'androidGatewayBattery')
+        && isStr(data.dltEntityId, 0, 120)
+        && isStr(data.dltCheckInTemplateId, 0, 120)
+        && isStr(data.dltCheckOutTemplateId, 0, 120)
+        && isStr(data.checkInMessageTemplate, 0, 1000)
+        && isStr(data.checkOutMessageTemplate, 0, 1000)
+        && isOptInt(data, 'updatedByUserId')
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSmsNotification(data) {
+      return data.keys().hasAll(['id', 'organizationId', 'attendanceDate', 'eventType', 'recipientType', 'idempotencyKey', 'recipientPhone', 'senderIdentity', 'messageBody', 'gatewayProvider', 'dltTemplateId', 'status', 'providerMessageId', 'providerResponse', 'errorMessage', 'attemptCount', 'eventTimestampMs', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'organizationId', 'studentId', 'attendanceRecordId', 'attendanceDate', 'eventType', 'recipientType', 'idempotencyKey', 'recipientPhone', 'senderIdentity', 'messageBody', 'gatewayProvider', 'dltTemplateId', 'status', 'providerMessageId', 'providerResponse', 'errorMessage', 'attemptCount', 'claimedAtMs', 'eventTimestampMs', 'sentAtMs', 'deliveredAtMs', 'sourceCreatedAtMs', 'sourceUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && isPosInt(data.id)
+        && isPosInt(data.organizationId)
+        && isOptInt(data, 'studentId')
+        && isOptInt(data, 'attendanceRecordId')
+        && isStr(data.attendanceDate, 0, 10)
+        && data.eventType in ['check_in', 'check_out', 'test']
+        && data.recipientType in ['parent', 'admin']
+        && isStr(data.idempotencyKey, 1, 200)
+        && isStr(data.recipientPhone, 0, 40)
+        && isStr(data.senderIdentity, 0, 64)
+        && isStr(data.messageBody, 0, 2000)
+        && isStr(data.gatewayProvider, 0, 40)
+        && isStr(data.dltTemplateId, 0, 120)
+        && data.status in ['pending', 'sending', 'sent', 'delivered', 'failed']
+        && isStr(data.providerMessageId, 0, 200)
+        && isStr(data.providerResponse, 0, 4000)
+        && isStr(data.errorMessage, 0, 1000)
+        && isNonNegInt(data.attemptCount)
+        && isOptInt(data, 'claimedAtMs')
+        && isNonNegInt(data.eventTimestampMs)
+        && isOptInt(data, 'sentAtMs')
+        && isOptInt(data, 'deliveredAtMs')
+        && isNonNegInt(data.sourceCreatedAtMs)
+        && isNonNegInt(data.sourceUpdatedAtMs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Top-Level Collections
+    // =========================================================================
+
+    match /admins/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (isAdmin() || request.auth.uid == uid);
+      allow list: if isVerified() && isAdmin();
+      allow create: if isVerified() && isValidId(uid) && isValidAdminGrant(incoming())
+        && incoming().uid == uid && isCreateTimestamps() && isAdmin();
+      allow update: if isValidAdminGrant(incoming()) && isVerified() && isValidId(uid)
+        && isUpdateTimestamps() && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'organizationId', 'userId', 'grantedBy', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerified() && isValidId(uid) && isAdmin() && uid != request.auth.uid;
+    }
+
+    match /memberDirectory/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (
+        request.auth.uid == uid
+        || (resource != null && resource.data.email.lower() == request.auth.token.email.lower())
+        || isAdmin()
+      );
+      allow list: if isVerified() && (
+        isAdmin()
+        || resource.data.uid == request.auth.uid
+        || resource.data.email == request.auth.token.email
+      );
+      allow create: if isVerified() && isValidId(uid) && isValidMemberDirectoryEntry(incoming())
+        && incoming().uid == uid && isCreateTimestamps() && isAdmin();
+      allow update: if isValidMemberDirectoryEntry(incoming()) && isVerified() && isValidId(uid)
+        && isUpdateTimestamps() && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'email', 'organizationId', 'role', 'status', 'teacherId', 'studentId', 'assignedClassIds', 'assignedDivisionIds', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerified() && isValidId(uid) && isAdmin();
+    }
+
+    match /systemMeta/{metaId} {
+      allow get: if isVerified() && isValidId(metaId) && isAdmin();
+      allow list: if isVerified() && isAdmin();
+      allow create: if isVerified() && isValidId(metaId) && isValidSystemMeta(incoming())
+        && incoming().key == metaId && isCreateTimestamps() && isAdmin();
+      allow update: if isValidSystemMeta(incoming()) && isVerified() && isValidId(metaId)
+        && isUpdateTimestamps() && incoming().key == existing().key
+        && incoming().diff(existing()).affectedKeys().hasOnly(['migratedAtMs', 'migratedByUid', 'migratedByEmail', 'totalMigrated', 'schemaVersion', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerified() && isValidId(metaId) && isAdmin();
+    }
+
+    match /userProfiles/{profileId} {
+      allow get: if isVerified() && isNumericId(profileId) && (
+        isAdmin()
+        || (resource != null && resource.data.uid == request.auth.uid)
+        || (hasMemberDoc() && string(memberDoc().userId) == profileId)
+      );
+      allow list: if isVerified() && (
+        isAdmin()
+        || resource.data.uid == request.auth.uid
+      );
+      allow create: if isVerified() && isNumericId(profileId) && isValidUserProfile(incoming())
+        && string(incoming().id) == profileId && isCreateTimestamps() && isAdmin();
+      allow update: if isValidUserProfile(incoming()) && isVerified() && isNumericId(profileId)
+        && isUpdateTimestamps() && incoming().id == existing().id && (
+          // Action: Admin updates any non-immutable profile field
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'email', 'fullName', 'role', 'tokenVersion', 'isActive', 'isDemo', 'sourceUpdatedAtMs', 'updatedAt'])) ||
+          // Action: User updates own display name only (never role/isActive/tokenVersion/uid)
+          (existing().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'sourceUpdatedAtMs', 'updatedAt']))
+        );
+      allow delete: if isVerified() && isNumericId(profileId) && isAdmin();
+
+      // Strictly admin-isolated password hashes / reset token hashes / passkeys
+      match /credentials/{credId} {
+        allow get: if isVerified() && isNumericId(profileId) && credId == 'auth' && isAdmin();
+        allow list: if isVerified() && isNumericId(profileId) && isAdmin();
+        allow create: if isVerified() && isNumericId(profileId) && credId == 'auth'
+          && isValidUserCredential(incoming())
+          && string(incoming().userId) == profileId
+          && isCreateTimestamps()
+          && isAdmin()
+          && existsAfter(/databases/$(database)/documents/userProfiles/$(profileId));
+        allow update: if isValidUserCredential(incoming()) && isVerified() && isNumericId(profileId) && credId == 'auth'
+          && isUpdateTimestamps() && incoming().userId == existing().userId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['passwordHash', 'passwordSalt', 'resetTokenHash', 'resetTokenExpiresAtMs', 'passkeyCredentials', 'sourceUpdatedAtMs', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(profileId) && credId == 'auth' && isAdmin();
+      }
+    }
+
+    match /authLockouts/{lockoutId} {
+      allow get: if isVerified() && isNumericId(lockoutId) && isAdmin();
+      allow list: if isVerified() && isAdmin();
+      allow create: if isVerified() && isNumericId(lockoutId) && isValidAuthLockout(incoming())
+        && string(incoming().id) == lockoutId && isCreateTimestamps() && isAdmin();
+      allow update: if isValidAuthLockout(incoming()) && isVerified() && isNumericId(lockoutId)
+        && isUpdateTimestamps() && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['identifierKey', 'failedAttempts', 'lastFailedAtMs', 'lockedUntilMs', 'lastIp', 'sourceUpdatedAtMs', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerified() && isNumericId(lockoutId) && isAdmin();
+    }
+
+    // =========================================================================
+    // Organizations & Master-Gate Subcollections
+    // =========================================================================
+
+    match /organizations/{orgId} {
+      allow get: if isVerified() && isNumericId(orgId) && (isAdmin() || isActiveMemberOfOrg(orgId));
+      allow list: if isVerified() && (
+        isAdmin()
+        || (hasMemberDoc() && memberDoc().status == 'active' && resource.data.id == memberDoc().organizationId)
+      );
+      allow create: if isVerified() && isNumericId(orgId) && isValidOrganization(incoming())
+        && string(incoming().id) == orgId && isCreateTimestamps() && isAdmin();
+      allow update: if isValidOrganization(incoming()) && isVerified() && isNumericId(orgId)
+        && isUpdateTimestamps() && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'academicYear', 'settings', 'sourceUpdatedAtMs', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerified() && isNumericId(orgId) && isAdmin();
+
+      match /members/{memberId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(memberId) && (
+          isAdmin()
+          || (isActiveMemberOfOrg(orgId) && resource.data.userId == memberDoc().userId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isActiveMemberOfOrg(orgId) && resource.data.userId == memberDoc().userId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(memberId)
+          && isValidOrganizationMember(incoming())
+          && string(incoming().id) == memberId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidOrganizationMember(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(memberId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'role', 'status', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(memberId) && isAdmin();
+      }
+
+      match /classes/{classId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(classId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && teacherOwnsClass(resource.data.id))
+          || isOrgStudent(orgId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && teacherOwnsClass(resource.data.id))
+          || (isOrgStudent(orgId) && resource.data.organizationId == memberDoc().organizationId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(classId)
+          && isValidSchoolClass(incoming())
+          && string(incoming().id) == classId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidSchoolClass(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(classId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'academicYear', 'capacity', 'description', 'isDemo', 'sourceUpdatedAtMs', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(classId) && isAdmin();
+      }
+
+      match /divisions/{divisionId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(divisionId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && teacherOwnsClass(resource.data.classId))
+          || isOrgStudent(orgId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && teacherOwnsClass(resource.data.classId))
+          || (isOrgStudent(orgId) && resource.data.organizationId == memberDoc().organizationId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(divisionId)
+          && isValidDivision(incoming())
+          && string(incoming().id) == divisionId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidDivision(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(divisionId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['classId', 'name', 'capacity', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(divisionId) && isAdmin();
+      }
+
+      match /subjects/{subjectId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(subjectId) && orgExists(orgId) && (isAdmin() || isActiveMemberOfOrg(orgId));
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isActiveMemberOfOrg(orgId) && resource.data.organizationId == memberDoc().organizationId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(subjectId)
+          && isValidSubject(incoming())
+          && string(incoming().id) == subjectId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidSubject(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(subjectId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(subjectId) && isAdmin();
+      }
+
+      match /teachers/{teacherId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(teacherId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && resource.data.id == memberDoc().teacherId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && resource.data.id == memberDoc().teacherId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(teacherId)
+          && isValidTeacher(incoming())
+          && string(incoming().id) == teacherId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidTeacher(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(teacherId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'teacherCode', 'fullName', 'email', 'phone', 'subjectsList', 'canMarkAttendance', 'canScanQr', 'canManualVerify', 'isActive', 'isDemo', 'sourceUpdatedAtMs', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(teacherId) && isAdmin();
+      }
+
+      match /teacherAssignments/{assignmentId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(assignmentId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && resource.data.teacherId == memberDoc().teacherId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && resource.data.teacherId == memberDoc().teacherId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(assignmentId)
+          && isValidTeacherAssignment(incoming())
+          && string(incoming().id) == assignmentId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidTeacherAssignment(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(assignmentId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['teacherId', 'classId', 'divisionId', 'subjectId', 'subjectName', 'isClassTeacher', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(assignmentId) && isAdmin();
+      }
+
+      match /classSchedules/{scheduleId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(scheduleId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && (resource.data.teacherId == memberDoc().teacherId || teacherOwnsClass(resource.data.classId)))
+          || isOrgStudent(orgId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && (resource.data.teacherId == memberDoc().teacherId || teacherOwnsClass(resource.data.classId)))
+          || (isOrgStudent(orgId) && resource.data.organizationId == memberDoc().organizationId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(scheduleId)
+          && isValidClassSchedule(incoming())
+          && string(incoming().id) == scheduleId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidClassSchedule(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(scheduleId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['classId', 'divisionId', 'subjectId', 'subjectName', 'teacherId', 'weekday', 'startTime', 'endTime', 'roomNumber', 'isDemo', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(scheduleId) && isAdmin();
+      }
+
+      match /students/{studentId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(studentId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && teacherOwnsClass(resource.data.classId))
+          || (isOrgStudent(orgId) && resource.data.id == memberDoc().studentId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && teacherOwnsClass(resource.data.classId))
+          || (isOrgStudent(orgId) && resource.data.id == memberDoc().studentId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(studentId)
+          && isValidStudent(incoming())
+          && string(incoming().id) == studentId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidStudent(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(studentId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['studentCode', 'userId', 'fullName', 'rollNumber', 'classId', 'divisionId', 'email', 'phone', 'fatherName', 'motherName', 'guardianName', 'guardianContact', 'alternateMobile', 'whatsappNumber', 'emergencyContact', 'gender', 'bloodGroup', 'admissionDate', 'address', 'city', 'state', 'pinCode', 'dateOfBirth', 'admissionNumber', 'notes', 'photoConsent', 'photoConsentAtMs', 'isSampleRecord', 'contactVerified', 'isDemo', 'isActive', 'sourceUpdatedAtMs', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(studentId) && isAdmin();
+      }
+
+      match /studentPhotos/{photoId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(photoId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && resource != null && teacherOwnsClass(get(/databases/$(database)/documents/organizations/$(orgId)/students/$(string(resource.data.studentId))).data.classId))
+          || (isOrgStudent(orgId) && resource != null && resource.data.studentId == memberDoc().studentId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgStudent(orgId) && resource.data.studentId == memberDoc().studentId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(photoId)
+          && isValidStudentPhoto(incoming())
+          && string(incoming().id) == photoId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidStudentPhoto(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(photoId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['studentId', 'mimeType', 'storagePath', 'storageBucket', 'storageStatus', 'sizeBytes', 'contentHash', 'consentGiven', 'consentBy', 'retentionDays', 'capturedByUserId', 'sourceUpdatedAtMs', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(photoId) && isAdmin();
+      }
+
+      match /studentQrPasses/{passId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(passId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && resource != null && teacherOwnsClass(get(/databases/$(database)/documents/organizations/$(orgId)/students/$(string(resource.data.studentId))).data.classId))
+          || (isOrgStudent(orgId) && resource != null && resource.data.studentId == memberDoc().studentId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgStudent(orgId) && resource.data.studentId == memberDoc().studentId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(passId)
+          && isValidStudentQrPass(incoming())
+          && string(incoming().id) == passId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidStudentQrPass(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(passId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId && (
+            // Action: Admin updates or revokes QR pass
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['studentId', 'tokenHash', 'tokenValue', 'status', 'issuedAtMs', 'revokedAtMs', 'lastScannedAtMs', 'updatedAt'])) ||
+            // Action: Teacher stamps lastScannedAtMs on an active pass (terminal revoked locked)
+            (isOrgTeacher(orgId) && existing().status == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['lastScannedAtMs', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(passId) && isAdmin();
+      }
+
+      match /attendanceSessions/{sessionId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(sessionId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && teacherOwnsClass(resource.data.classId))
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && teacherOwnsClass(resource.data.classId))
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(sessionId)
+          && isValidAttendanceSession(incoming())
+          && string(incoming().id) == sessionId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && orgExistsAfter(orgId) && (
+            isAdmin() || (isOrgTeacher(orgId) && teacherOwnsClass(incoming().classId))
+          );
+        allow update: if isValidAttendanceSession(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(sessionId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['qrSessionToken', 'updatedAt']) && (
+            isAdmin() || (isOrgTeacher(orgId) && teacherOwnsClass(existing().classId))
+          );
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(sessionId) && isAdmin();
+      }
+
+      match /attendanceRecords/{recordId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(recordId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && teacherOwnsClass(resource.data.classId))
+          || (isOrgStudent(orgId) && resource.data.studentId == memberDoc().studentId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && teacherOwnsClass(resource.data.classId))
+          || (isOrgStudent(orgId) && resource.data.studentId == memberDoc().studentId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(recordId)
+          && isValidAttendanceRecord(incoming())
+          && string(incoming().id) == recordId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && orgExistsAfter(orgId) && (
+            isAdmin() || (isOrgTeacher(orgId) && teacherOwnsClass(incoming().classId))
+          );
+        allow update: if isValidAttendanceRecord(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(recordId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId && (
+            // Action: Admin updates any mutable attendance field
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['sessionId', 'studentId', 'classId', 'divisionId', 'attendanceDate', 'status', 'checkInTimeMs', 'checkOutTimeMs', 'checkOutMethod', 'checkOutByUserId', 'verificationMethod', 'verificationStatus', 'markedByUserId', 'teacherId', 'notes', 'isDemo', 'sourceUpdatedAtMs', 'updatedAt'])) ||
+            // Action: Assigned teacher updates attendance status, check-in/out, or verification metadata
+            (isOrgTeacher(orgId) && teacherOwnsClass(existing().classId) && incoming().classId == existing().classId && incoming().studentId == existing().studentId && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkInTimeMs', 'checkOutTimeMs', 'checkOutMethod', 'checkOutByUserId', 'verificationMethod', 'verificationStatus', 'markedByUserId', 'teacherId', 'notes', 'sourceUpdatedAtMs', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(recordId) && isAdmin();
+      }
+
+      match /photoVerifications/{verifId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(verifId) && orgExists(orgId) && (
+          isAdmin() || (isOrgTeacher(orgId) && resource.data.teacherId == memberDoc().teacherId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin() || (isOrgTeacher(orgId) && resource.data.teacherId == memberDoc().teacherId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(verifId)
+          && isValidPhotoVerificationRecord(incoming())
+          && string(incoming().id) == verifId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && orgExistsAfter(orgId) && (
+            isAdmin() || (isOrgTeacher(orgId) && 'teacherId' in incoming() && incoming().teacherId == memberDoc().teacherId)
+          );
+        allow update: if isValidPhotoVerificationRecord(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(verifId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['storagePath', 'storageBucket', 'storageStatus', 'sizeBytes', 'contentHash', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(verifId) && isAdmin();
+      }
+
+      match /manualIdVerifications/{verifId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(verifId) && orgExists(orgId) && (
+          isAdmin() || (isOrgTeacher(orgId) && resource.data.teacherId == memberDoc().teacherId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin() || (isOrgTeacher(orgId) && resource.data.teacherId == memberDoc().teacherId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(verifId)
+          && isValidManualIdVerification(incoming())
+          && string(incoming().id) == verifId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && orgExistsAfter(orgId) && (
+            isAdmin() || (isOrgTeacher(orgId) && 'teacherId' in incoming() && incoming().teacherId == memberDoc().teacherId)
+          );
+        allow update: if isValidManualIdVerification(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(verifId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['idDocumentType', 'reason', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(verifId) && isAdmin();
+      }
+
+      match /googleConnections/{connId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(connId) && isAdmin();
+        allow list: if isVerified() && isNumericId(orgId) && isAdmin();
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(connId)
+          && isValidGoogleConnection(incoming())
+          && string(incoming().id) == connId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidGoogleConnection(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(connId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['googleEmail', 'status', 'connectedAtMs', 'sourceUpdatedAtMs', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(connId) && isAdmin();
+      }
+
+      match /connectedSpreadsheets/{sheetId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(sheetId) && isAdmin();
+        allow list: if isVerified() && isNumericId(orgId) && isAdmin();
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(sheetId)
+          && isValidConnectedSpreadsheet(incoming())
+          && string(incoming().id) == sheetId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidConnectedSpreadsheet(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(sheetId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['connectionId', 'spreadsheetId', 'spreadsheetName', 'worksheetName', 'columnMapping', 'lastSyncedAtMs', 'status', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(sheetId) && isAdmin();
+      }
+
+      match /importHistory/{importId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(importId) && isAdmin();
+        allow list: if isVerified() && isNumericId(orgId) && isAdmin();
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(importId)
+          && isValidImportHistory(incoming())
+          && string(incoming().id) == importId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidImportHistory(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(importId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['importedCount', 'skippedCount', 'errorCount', 'errors', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(importId) && isAdmin();
+      }
+
+      match /syncHistory/{syncId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(syncId) && isAdmin();
+        allow list: if isVerified() && isNumericId(orgId) && isAdmin();
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(syncId)
+          && isValidSyncHistory(incoming())
+          && string(incoming().id) == syncId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidSyncHistory(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(syncId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['rowsSynced', 'duplicateCount', 'errorCount', 'status', 'errorLog', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(syncId) && isAdmin();
+      }
+
+      match /reports/{reportId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(reportId) && (
+          isAdmin() || (isOrgTeacher(orgId) && resource.data.userId == memberDoc().userId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin() || (isOrgTeacher(orgId) && resource.data.userId == memberDoc().userId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(reportId)
+          && isValidReportRecord(incoming())
+          && string(incoming().id) == reportId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && orgExistsAfter(orgId) && (
+            isAdmin() || (isOrgTeacher(orgId) && incoming().userId == memberDoc().userId)
+          );
+        allow update: if isValidReportRecord(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(reportId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'filters', 'format', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(reportId) && isAdmin();
+      }
+
+      match /activityLogs/{logId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(logId) && (
+          isAdmin() || (isOrgTeacher(orgId) && resource.data.userId == memberDoc().userId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin() || (isOrgTeacher(orgId) && resource.data.userId == memberDoc().userId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(logId)
+          && isValidActivityLog(incoming())
+          && string(incoming().id) == logId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && orgExistsAfter(orgId) && (
+            isAdmin() || (isOrgTeacher(orgId) && incoming().userId == memberDoc().userId)
+          );
+        allow update: if isValidActivityLog(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(logId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(logId) && isAdmin();
+      }
+
+      match /notifications/{notifId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(notifId) && orgExists(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && (!('userId' in resource.data) || resource.data.userId == memberDoc().userId))
+          || (isOrgStudent(orgId) && resource.data.userId == memberDoc().userId)
+        );
+        allow list: if isVerified() && isNumericId(orgId) && (
+          isAdmin()
+          || (isOrgTeacher(orgId) && (!('userId' in resource.data) || resource.data.userId == memberDoc().userId))
+          || (isOrgStudent(orgId) && resource.data.userId == memberDoc().userId)
+        );
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(notifId)
+          && isValidNotification(incoming())
+          && string(incoming().id) == notifId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && orgExistsAfter(orgId) && (
+            isAdmin() || isOrgTeacher(orgId)
+          );
+        allow update: if isValidNotification(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(notifId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId && (
+            // Action: Admin updates any mutable notification field
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'title', 'message', 'metadata', 'updatedAt'])) ||
+            // Action: Recipient teacher/student marks own notification read (cannot modify message)
+            (isOrgTeacher(orgId) && (!('userId' in existing()) || existing().userId == memberDoc().userId) && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt'])) ||
+            (isOrgStudent(orgId) && existing().userId == memberDoc().userId && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(notifId) && isAdmin();
+      }
+
+      match /securityEvents/{eventId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(eventId) && isAdmin();
+        allow list: if isVerified() && isNumericId(orgId) && isAdmin();
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(eventId)
+          && isValidSecurityEvent(incoming())
+          && string(incoming().id) == eventId
+          && (!('organizationId' in incoming()) || string(incoming().organizationId) == orgId)
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidSecurityEvent(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(eventId)
+          && isUpdateTimestamps() && incoming().id == existing().id
+          && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(eventId) && isAdmin();
+      }
+
+      match /smsSettings/{settingId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(settingId) && isAdmin();
+        allow list: if isVerified() && isNumericId(orgId) && isAdmin();
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(settingId)
+          && isValidSmsSettings(incoming())
+          && string(incoming().id) == settingId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && isAdmin() && orgExistsAfter(orgId);
+        allow update: if isValidSmsSettings(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(settingId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'gatewayProvider', 'senderId', 'countryCode', 'adminMobileNumber', 'parentNotificationsEnabled', 'adminNotificationsEnabled', 'androidGatewayConnectionMode', 'androidGatewayEndpointUrl', 'androidGatewayTokenHash', 'androidGatewayDeviceName', 'androidGatewayLastSeenAtMs', 'androidGatewayLastError', 'androidGatewayBattery', 'dltEntityId', 'dltCheckInTemplateId', 'dltCheckOutTemplateId', 'checkInMessageTemplate', 'checkOutMessageTemplate', 'updatedByUserId', 'sourceUpdatedAtMs', 'updatedAt'])
+          && isAdmin();
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(settingId) && isAdmin();
+      }
+
+      match /smsNotifications/{notifId} {
+        allow get: if isVerified() && isNumericId(orgId) && isNumericId(notifId) && isAdmin();
+        allow list: if isVerified() && isNumericId(orgId) && isAdmin();
+        allow create: if isVerified() && isNumericId(orgId) && isNumericId(notifId)
+          && isValidSmsNotification(incoming())
+          && string(incoming().id) == notifId && string(incoming().organizationId) == orgId
+          && isCreateTimestamps() && orgExistsAfter(orgId) && (
+            isAdmin() || isOrgTeacher(orgId)
+          );
+        allow update: if isValidSmsNotification(incoming()) && isVerified() && isNumericId(orgId) && isNumericId(notifId)
+          && isUpdateTimestamps() && incoming().id == existing().id && incoming().organizationId == existing().organizationId && (
+            // Action: Admin updates any delivery field
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'providerMessageId', 'providerResponse', 'errorMessage', 'attemptCount', 'claimedAtMs', 'sentAtMs', 'deliveredAtMs', 'sourceUpdatedAtMs', 'updatedAt'])) ||
+            // Action: Teacher updates pending/sending SMS delivery response triggered by own attendance scan
+            (isOrgTeacher(orgId) && existing().status in ['pending', 'sending'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'providerMessageId', 'providerResponse', 'errorMessage', 'attemptCount', 'claimedAtMs', 'sentAtMs', 'deliveredAtMs', 'sourceUpdatedAtMs', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isNumericId(orgId) && isNumericId(notifId) && isAdmin();
+      }
+    }
+  }
+}

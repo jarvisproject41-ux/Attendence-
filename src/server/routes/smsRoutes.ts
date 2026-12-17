@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { Request } from 'express';
 import { Router } from 'express';
 import { and, eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
@@ -9,17 +10,28 @@ import { sensitiveMutationLimiter } from '../security/rateLimiter.ts';
 import {
   parseEnum,
   parseIsoDate,
+  parseOptionalPositiveInt,
   parsePositiveInt,
   sanitizeText,
   ValidationError,
 } from '../security/validation.ts';
 import {
+  type AndroidGatewayConnectionMode,
+  authenticateAndroidGatewayDevice,
+  generateAndroidGatewayToken,
   getOrCreateSmsSettings,
   getSmsProviderEnvStatus,
   listSmsNotificationsWithStudents,
   maskParentPhoneNumber,
+  normalizeParentPhoneNumber,
+  pollPendingAndroidSms,
+  recordAndroidGatewayHeartbeat,
+  reportAndroidSmsOutcome,
   retryFailedSmsNotification,
+  sendAdminTestSms,
+  serializeSmsSettings,
   type SmsGatewayProvider,
+  validateAndroidGatewayEndpointUrl,
   validateDltId,
   validateSenderIdentity,
   validateSmsTemplate,
@@ -27,7 +39,148 @@ import {
 
 const router = Router();
 
-// Delivery receipt webhook for gateway callbacks (secured via SMS_WEBHOOK_SECRET)
+function extractGatewayToken(req: Request): string {
+  const headerToken = sanitizeText(req.headers['x-gateway-token'], 200);
+  if (headerToken) return headerToken;
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  return '';
+}
+
+// =========================================================================
+// External Gateway Callbacks & Android Personal SIM Device Agent Endpoints
+// =========================================================================
+
+router.post('/android-gateway/heartbeat', sensitiveMutationLimiter, async (req, res) => {
+  try {
+    const token = extractGatewayToken(req);
+    const requestedOrgId = parseOptionalPositiveInt(
+      req.headers['x-organization-id'] || req.body?.organizationId,
+      'organizationId'
+    );
+    const settings = await authenticateAndroidGatewayDevice(token, requestedOrgId || undefined);
+    if (!settings) {
+      return res.status(401).json({ error: 'Invalid or missing Android SMS Gateway key' });
+    }
+
+    const deviceName = sanitizeText(req.body?.deviceName, 80);
+    const rawBattery = req.body?.battery;
+    const battery =
+      rawBattery !== undefined && rawBattery !== null && Number.isFinite(Number(rawBattery))
+        ? Number(rawBattery)
+        : null;
+    const lastError = sanitizeText(req.body?.errorMessage, 300);
+
+    const updated = await recordAndroidGatewayHeartbeat({
+      settings,
+      deviceName,
+      battery,
+      lastError,
+    });
+
+    res.json({
+      ok: true,
+      organizationId: updated.organizationId,
+      status: updated.androidGatewayStatus,
+    });
+  } catch (err) {
+    if (err instanceof ValidationError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    console.error('Android gateway heartbeat error:', err);
+    res.status(500).json({ error: 'Failed to process gateway heartbeat' });
+  }
+});
+
+router.post('/android-gateway/poll', sensitiveMutationLimiter, async (req, res) => {
+  try {
+    const token = extractGatewayToken(req);
+    const requestedOrgId = parseOptionalPositiveInt(
+      req.headers['x-organization-id'] || req.body?.organizationId,
+      'organizationId'
+    );
+    const settings = await authenticateAndroidGatewayDevice(token, requestedOrgId || undefined);
+    if (!settings) {
+      return res.status(401).json({ error: 'Invalid or missing Android SMS Gateway key' });
+    }
+
+    const deviceName = sanitizeText(req.body?.deviceName, 80);
+    const rawBattery = req.body?.battery;
+    const battery =
+      rawBattery !== undefined && rawBattery !== null && Number.isFinite(Number(rawBattery))
+        ? Number(rawBattery)
+        : null;
+    const limit =
+      req.body?.limit !== undefined ? parsePositiveInt(req.body.limit, 'limit') : 10;
+
+    const messages = await pollPendingAndroidSms({
+      settings,
+      deviceName,
+      battery,
+      limit,
+    });
+
+    res.json({
+      ok: true,
+      organizationId: settings.organizationId,
+      messages,
+    });
+  } catch (err) {
+    if (err instanceof ValidationError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    console.error('Android gateway poll error:', err);
+    res.status(500).json({ error: 'Failed to poll pending SMS queue' });
+  }
+});
+
+router.post('/android-gateway/report', sensitiveMutationLimiter, async (req, res) => {
+  try {
+    const token = extractGatewayToken(req);
+    const requestedOrgId = parseOptionalPositiveInt(
+      req.headers['x-organization-id'] || req.body?.organizationId,
+      'organizationId'
+    );
+    const settings = await authenticateAndroidGatewayDevice(token, requestedOrgId || undefined);
+    if (!settings) {
+      return res.status(401).json({ error: 'Invalid or missing Android SMS Gateway key' });
+    }
+
+    const { id, notificationId, status, providerMessageId, errorMessage, deviceName } =
+      req.body || {};
+    const parsedId = parsePositiveInt(id ?? notificationId, 'notificationId');
+    const validStatus = parseEnum(
+      String(status || '').toLowerCase(),
+      ['sent', 'delivered', 'failed'] as const,
+      'SMS delivery status'
+    );
+
+    const updated = await reportAndroidSmsOutcome({
+      settings,
+      notificationId: parsedId,
+      status: validStatus,
+      providerMessageId: sanitizeText(providerMessageId, 160),
+      errorMessage: sanitizeText(errorMessage, 300),
+      deviceName: sanitizeText(deviceName, 80),
+    });
+
+    res.json({
+      ok: true,
+      id: updated.id,
+      status: updated.status,
+    });
+  } catch (err) {
+    if (err instanceof ValidationError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    console.error('Android gateway report error:', err);
+    res.status(500).json({ error: 'Failed to record Android SIM delivery status' });
+  }
+});
+
+// Delivery receipt webhook for commercial gateway callbacks (secured via SMS_WEBHOOK_SECRET)
 router.post('/webhook/delivery', sensitiveMutationLimiter, async (req, res) => {
   try {
     const expectedSecret = process.env.SMS_WEBHOOK_SECRET?.trim();
@@ -58,7 +211,7 @@ router.post('/webhook/delivery', sensitiveMutationLimiter, async (req, res) => {
 
     const validStatus = parseEnum(
       String(status || '').toLowerCase(),
-      ['pending', 'sent', 'delivered', 'failed'] as const,
+      ['pending', 'sending', 'sent', 'delivered', 'failed'] as const,
       'delivery status'
     );
     const cleanErr = sanitizeText(errorMessage, 300);
@@ -95,17 +248,19 @@ router.post('/webhook/delivery', sensitiveMutationLimiter, async (req, res) => {
   }
 });
 
-// Admin-only routes below
+// =========================================================================
+// Admin-Only SMS Configuration, Key Generation, History & Retries
+// =========================================================================
 router.use(requireAuth, requireRole('admin'));
 
 router.get('/settings', async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
-    const settings = await getOrCreateSmsSettings(authUser.organizationId);
+    const rawSettings = await getOrCreateSmsSettings(authUser.organizationId);
     const providerCredentialsConfigured = getSmsProviderEnvStatus();
 
     res.json({
-      settings,
+      settings: serializeSmsSettings(rawSettings),
       providerCredentialsConfigured,
     });
   } catch (err) {
@@ -132,17 +287,67 @@ router.put('/settings', sensitiveMutationLimiter, async (req: AuthRequest, res) 
             }
             return cc;
           })()
-        : current.countryCode;
+        : current.countryCode || '+91';
 
     const nextProvider = (
       body.gatewayProvider !== undefined
         ? parseEnum(
             body.gatewayProvider,
-            ['msg91', 'fast2sms', 'twilio', 'custom_dlt_webhook'] as const,
+            ['android_sim', 'msg91', 'fast2sms', 'twilio', 'custom_dlt_webhook'] as const,
             'gatewayProvider'
           )
-        : current.gatewayProvider
+        : current.gatewayProvider || 'android_sim'
     ) as SmsGatewayProvider;
+
+    const nextAdminMobile =
+      body.adminMobileNumber !== undefined
+        ? (() => {
+            const trimmed = sanitizeText(body.adminMobileNumber, 25);
+            if (!trimmed) return '';
+            const check = normalizeParentPhoneNumber(
+              trimmed,
+              nextCountryCode,
+              'Admin mobile number'
+            );
+            if (!check.valid) {
+              throw new ValidationError(
+                'Admin Mobile Number must be a valid 10-digit Indian mobile number or +XX E.164 format.'
+              );
+            }
+            return check.e164;
+          })()
+        : current.adminMobileNumber || '';
+
+    const nextParentEnabled =
+      body.parentNotificationsEnabled !== undefined
+        ? Boolean(body.parentNotificationsEnabled)
+        : current.parentNotificationsEnabled ?? true;
+
+    const nextAdminEnabled =
+      body.adminNotificationsEnabled !== undefined
+        ? Boolean(body.adminNotificationsEnabled)
+        : current.adminNotificationsEnabled ?? false;
+
+    if (nextAdminEnabled && !nextAdminMobile) {
+      throw new ValidationError(
+        'Enter a valid Admin Mobile Number before enabling Admin Mobile SMS Notifications.'
+      );
+    }
+
+    const nextConnectionMode = (
+      body.androidGatewayConnectionMode !== undefined
+        ? parseEnum(
+            body.androidGatewayConnectionMode,
+            ['agent_polling', 'http_push'] as const,
+            'androidGatewayConnectionMode'
+          )
+        : current.androidGatewayConnectionMode || 'agent_polling'
+    ) as AndroidGatewayConnectionMode;
+
+    const nextEndpointUrl =
+      body.androidGatewayEndpointUrl !== undefined
+        ? validateAndroidGatewayEndpointUrl(body.androidGatewayEndpointUrl)
+        : current.androidGatewayEndpointUrl || '';
 
     const nextSenderId =
       body.senderId !== undefined
@@ -181,6 +386,13 @@ router.put('/settings', sensitiveMutationLimiter, async (req: AuthRequest, res) 
         gatewayProvider: nextProvider,
         senderId: nextSenderId,
         countryCode: nextCountryCode,
+        adminMobileNumber: nextAdminMobile,
+        parentNotificationsEnabled: nextParentEnabled,
+        adminNotificationsEnabled: nextAdminEnabled,
+        androidGatewayConnectionMode: nextConnectionMode,
+        androidGatewayEndpointUrl: nextEndpointUrl,
+        androidGatewayLastError:
+          body.androidGatewayEndpointUrl !== undefined ? '' : current.androidGatewayLastError,
         dltEntityId: nextDltEntityId,
         dltCheckInTemplateId: nextDltCheckInTemplateId,
         dltCheckOutTemplateId: nextDltCheckOutTemplateId,
@@ -204,12 +416,12 @@ router.put('/settings', sensitiveMutationLimiter, async (req: AuthRequest, res) 
       action: 'SMS settings updated',
       entityType: 'sms_settings',
       entityId: updated.id,
-      referenceText: `${updated.enabled ? 'Enabled' : 'Disabled'} · ${updated.gatewayProvider.toUpperCase()} · Sender ${updated.senderId}`,
+      referenceText: `${updated.enabled ? 'Enabled' : 'Disabled'} · ${updated.gatewayProvider.toUpperCase()} · Parent:${updated.parentNotificationsEnabled ? 'ON' : 'OFF'} · Admin:${updated.adminNotificationsEnabled ? 'ON' : 'OFF'}`,
       result: 'Success',
     });
 
     res.json({
-      settings: updated,
+      settings: serializeSmsSettings(updated),
       providerCredentialsConfigured: getSmsProviderEnvStatus(),
     });
   } catch (err) {
@@ -221,20 +433,69 @@ router.put('/settings', sensitiveMutationLimiter, async (req: AuthRequest, res) 
   }
 });
 
+router.post(
+  '/android-gateway/generate-token',
+  sensitiveMutationLimiter,
+  async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.authUser!;
+      const result = await generateAndroidGatewayToken({
+        organizationId: authUser.organizationId,
+        actorUserId: authUser.id,
+        actorUserName: authUser.fullName,
+      });
+
+      res.json({
+        gatewayKey: result.gatewayKey,
+        settings: result.settings,
+      });
+    } catch (err) {
+      console.error('Generate Android gateway token error:', err);
+      res.status(500).json({ error: 'Failed to generate Android SMS Gateway key' });
+    }
+  }
+);
+
+router.post('/test', sensitiveMutationLimiter, async (req: AuthRequest, res) => {
+  try {
+    const authUser = req.authUser!;
+    const notification = await sendAdminTestSms({
+      organizationId: authUser.organizationId,
+      actorUserId: authUser.id,
+      actorUserName: authUser.fullName,
+    });
+
+    res.json({
+      notification: {
+        ...notification,
+        recipientPhone: notification.recipientPhone
+          ? maskParentPhoneNumber(notification.recipientPhone)
+          : '',
+      },
+    });
+  } catch (err) {
+    if (err instanceof ValidationError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    console.error('Send test SMS error:', err);
+    res.status(500).json({ error: 'Failed to send test SMS' });
+  }
+});
+
 router.get('/notifications', async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
     const eventType = req.query.eventType
       ? parseEnum(
           String(req.query.eventType),
-          ['all', 'check_in', 'check_out'] as const,
+          ['all', 'check_in', 'check_out', 'test'] as const,
           'eventType'
         )
       : 'all';
     const status = req.query.status
       ? parseEnum(
           String(req.query.status),
-          ['all', 'pending', 'sent', 'delivered', 'failed'] as const,
+          ['all', 'pending', 'sending', 'sent', 'delivered', 'failed'] as const,
           'status'
         )
       : 'all';

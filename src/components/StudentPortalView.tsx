@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CalendarDays, Check, Clock, GraduationCap, QrCode, X } from 'lucide-react';
+import { CalendarDays, Check, Clock, GraduationCap, QrCode, User, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import type { AuthUser, ClassItem, OrganizationInfo } from '../types.ts';
 import { QrPassModal } from './QrPassModal.tsx';
@@ -15,6 +15,7 @@ interface StudentProfileSummary {
   fullName: string;
   rollNumber: string;
   studentCode: string;
+  email?: string;
   classId: number;
   className: string;
   divisionId: number;
@@ -39,6 +40,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   const [student, setStudent] = useState<StudentProfileSummary | null>(null);
   const [records, setRecords] = useState<StudentAttendanceEntry[]>([]);
   const [qrPass, setQrPass] = useState<{ tokenValue: string; status: string } | null>(null);
+  const [photoSrc, setPhotoSrc] = useState<string | null>(null);
   const [showQr, setShowQr] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -57,10 +59,17 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
       setRecords(res.records || []);
 
       if (res.student) {
-        const qrRes = await apiRequest<{
-          qrPass: { tokenValue: string; status: string } | null;
-        }>(`/api/students/${res.student.id}/qr-pass`);
-        setQrPass(qrRes.qrPass);
+        const [qrResult, photoResult] = await Promise.allSettled([
+          apiRequest<{ qrPass: { tokenValue: string; status: string } | null }>(
+            `/api/students/${res.student.id}/qr-pass`
+          ),
+          apiRequest<{ imageData: string }>(`/api/students/${res.student.id}/photo`),
+        ]);
+        setQrPass(qrResult.status === 'fulfilled' ? qrResult.value.qrPass : null);
+        setPhotoSrc(photoResult.status === 'fulfilled' ? photoResult.value.imageData : null);
+      } else {
+        setQrPass(null);
+        setPhotoSrc(null);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load student portal');
@@ -135,25 +144,41 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         <>
           <div className="dp-card p-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <div className="font-display text-base font-bold text-[#263247]">
-                  {student.fullName}
+              <div className="flex items-start gap-3.5 min-w-0">
+                <div className="w-14 h-14 rounded-2xl border border-[#DCE5F5] bg-[#EEF3FE] overflow-hidden flex items-center justify-center shrink-0">
+                  {photoSrc ? (
+                    <img
+                      src={photoSrc}
+                      alt={student.fullName}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <User className="w-6 h-6 text-[#5B8DEF]" />
+                  )}
                 </div>
-                <div className="text-xs text-[#64748B] mt-0.5 font-mono">
-                  Roll {student.rollNumber} · ID {student.studentCode}
-                </div>
-                <div className="text-xs text-[#263247] mt-2">
-                  Class: <strong className="font-semibold">{student.className}</strong> · Division{' '}
-                  <strong className="font-semibold">{student.divisionName}</strong>
-                </div>
-                {assignedClass && assignedClass.teachers.length > 0 && (
-                  <div className="text-xs text-[#64748B] mt-1">
-                    Teachers:{' '}
-                    {assignedClass.teachers
-                      .map((t) => `${t.teacherName}${t.subjectName ? ` (${t.subjectName})` : ''}`)
-                      .join(', ')}
+                <div className="min-w-0">
+                  <div className="font-display text-base font-bold text-[#263247] truncate">
+                    {student.fullName}
                   </div>
-                )}
+                  <div className="text-xs text-[#64748B] mt-0.5 font-mono">
+                    Roll {student.rollNumber} · ID {student.studentCode}
+                  </div>
+                  <div className="text-xs text-[#64748B] mt-0.5 truncate">
+                    {student.email || user.email}
+                  </div>
+                  <div className="text-xs text-[#263247] mt-1.5">
+                    Class: <strong className="font-semibold">{student.className}</strong> · Division{' '}
+                    <strong className="font-semibold">{student.divisionName}</strong>
+                  </div>
+                  {assignedClass && assignedClass.teachers.length > 0 && (
+                    <div className="text-xs text-[#64748B] mt-1">
+                      Teachers:{' '}
+                      {assignedClass.teachers
+                        .map((t) => `${t.teacherName}${t.subjectName ? ` (${t.subjectName})` : ''}`)
+                        .join(', ')}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="flex items-center gap-6 text-xs border-t sm:border-t-0 pt-3 sm:pt-0 border-[#EDF2FC]">

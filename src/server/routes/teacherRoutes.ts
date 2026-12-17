@@ -18,25 +18,130 @@ import {
 } from '../../db/schema.ts';
 import {
   type AuthRequest,
+  generateStrongPassword,
   getTeacherAssignedScope,
   hashPassword,
   requireAuth,
   requireRole,
 } from '../auth.ts';
 import { generateCode, logActivity, todayIsoDate } from '../helpers.ts';
+import { buildLockoutKey, clearLoginAttempts } from '../security/loginProtection.ts';
 import { sensitiveMutationLimiter } from '../security/rateLimiter.ts';
+import { recordSecurityEvent } from '../security/securityEvents.ts';
 import {
   parseEmail,
   parseOptionalPositiveInt,
   parsePositiveInt,
   parseRequiredText,
   sanitizeText,
-  validatePasswordStrength,
   ValidationError,
 } from '../security/validation.ts';
 
 const router = Router();
 router.use(requireAuth);
+
+type TeacherAccountStatus = 'active' | 'deactivated' | 'none';
+
+function resolveAccountStatus(
+  profile?: { isActive: boolean } | null,
+  memberStatus?: string | null
+): TeacherAccountStatus {
+  if (!profile) return 'none';
+  return profile.isActive && memberStatus !== 'inactive' ? 'active' : 'deactivated';
+}
+
+function getSqliteConstraintMessage(err: unknown): string {
+  if (!err || typeof err !== 'object') return '';
+  const direct = 'message' in err ? String((err as { message?: unknown }).message || '') : '';
+  const cause =
+    'cause' in err && err.cause && typeof err.cause === 'object' && 'message' in err.cause
+      ? String((err.cause as { message?: unknown }).message || '')
+      : '';
+  return `${direct} ${cause}`;
+}
+
+async function assertUniqueTeacherEmail(
+  email: string,
+  organizationId: number,
+  options: { excludeUserId?: number | null; excludeTeacherId?: number | null } = {}
+) {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return;
+
+  const userCond = options.excludeUserId
+    ? and(
+        sql`lower(${userProfiles.email}) = ${normalized}`,
+        ne(userProfiles.id, options.excludeUserId)
+      )
+    : sql`lower(${userProfiles.email}) = ${normalized}`;
+  const [dupUser] = await db
+    .select({ id: userProfiles.id })
+    .from(userProfiles)
+    .where(userCond)
+    .limit(1);
+  if (dupUser) {
+    throw new ValidationError(
+      `An account with Gmail/email "${normalized}" already exists. Use a different email address.`,
+      409
+    );
+  }
+
+  const teacherCond = options.excludeTeacherId
+    ? and(
+        eq(teachers.organizationId, organizationId),
+        sql`lower(${teachers.email}) = ${normalized}`,
+        ne(teachers.id, options.excludeTeacherId)
+      )
+    : and(
+        eq(teachers.organizationId, organizationId),
+        sql`lower(${teachers.email}) = ${normalized}`
+      );
+  const [dupTeacher] = await db
+    .select({ id: teachers.id })
+    .from(teachers)
+    .where(teacherCond)
+    .limit(1);
+  if (dupTeacher) {
+    throw new ValidationError(
+      `Gmail/email "${normalized}" is already registered to another teacher.`,
+      409
+    );
+  }
+}
+
+async function getLinkedTeacherAccount(organizationId: number, userId: number | null) {
+  if (!userId) return null;
+  const [profile] = await db
+    .select({
+      id: userProfiles.id,
+      email: userProfiles.email,
+      fullName: userProfiles.fullName,
+      role: userProfiles.role,
+      isActive: userProfiles.isActive,
+      tokenVersion: userProfiles.tokenVersion,
+    })
+    .from(userProfiles)
+    .where(eq(userProfiles.id, userId))
+    .limit(1);
+  if (!profile) return null;
+
+  const [membership] = await db
+    .select({
+      id: organizationMembers.id,
+      status: organizationMembers.status,
+      role: organizationMembers.role,
+    })
+    .from(organizationMembers)
+    .where(
+      and(
+        eq(organizationMembers.userId, profile.id),
+        eq(organizationMembers.organizationId, organizationId)
+      )
+    )
+    .limit(1);
+
+  return { profile, membership: membership || null };
+}
 
 function sanitizeSubjectsList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -346,10 +451,53 @@ router.get('/', async (req: AuthRequest, res) => {
       .leftJoin(divisions, eq(teacherAssignments.divisionId, divisions.id))
       .where(eq(teacherAssignments.organizationId, authUser.organizationId));
 
-    const enriched = teacherRows.map((t) => ({
-      ...t,
-      assignments: assignmentRows.filter((a) => a.teacherId === t.id),
-    }));
+    const linkedUserIds = teacherRows
+      .map((t) => t.userId)
+      .filter((id): id is number => typeof id === 'number');
+
+    const profileMap = new Map<number, { email: string; isActive: boolean }>();
+    const memberStatusMap = new Map<number, string>();
+
+    if (linkedUserIds.length > 0) {
+      const profiles = await db
+        .select({
+          id: userProfiles.id,
+          email: userProfiles.email,
+          isActive: userProfiles.isActive,
+        })
+        .from(userProfiles)
+        .where(inArray(userProfiles.id, linkedUserIds));
+      for (const p of profiles) {
+        profileMap.set(p.id, { email: p.email, isActive: p.isActive });
+      }
+
+      const memberships = await db
+        .select({
+          userId: organizationMembers.userId,
+          status: organizationMembers.status,
+        })
+        .from(organizationMembers)
+        .where(
+          and(
+            eq(organizationMembers.organizationId, authUser.organizationId),
+            inArray(organizationMembers.userId, linkedUserIds)
+          )
+        );
+      for (const m of memberships) {
+        memberStatusMap.set(m.userId, m.status);
+      }
+    }
+
+    const enriched = teacherRows.map((t) => {
+      const linkedProfile = t.userId ? profileMap.get(t.userId) || null : null;
+      const memberStatus = t.userId ? memberStatusMap.get(t.userId) || null : null;
+      return {
+        ...t,
+        accountStatus: resolveAccountStatus(linkedProfile, memberStatus),
+        loginEmail: linkedProfile?.email || '',
+        assignments: assignmentRows.filter((a) => a.teacherId === t.id),
+      };
+    });
 
     res.json({ teachers: enriched });
   } catch (err) {
@@ -370,130 +518,102 @@ router.post('/', requireRole('admin'), sensitiveMutationLimiter, async (req: Aut
       canMarkAttendance,
       canScanQr,
       canManualVerify,
-      loginPassword,
     } = req.body || {};
 
     const trimmedName = parseRequiredText(fullName, 'Teacher full name', 120);
     const normalizedEmail = parseEmail(email, true);
     const cleanPhone = sanitizeText(phone, 40);
     const cleanSubjects = sanitizeSubjectsList(subjectsList);
-    const validLoginPassword =
-      loginPassword !== undefined && loginPassword !== ''
-        ? validatePasswordStrength(loginPassword, 'Initial sign-in password')
-        : null;
+    const code = teacherCode ? parseRequiredText(teacherCode, 'Teacher code', 40) : generateCode('TCH');
 
-    const [dupTeacher] = await db
-      .select({ id: teachers.id })
-      .from(teachers)
-      .where(
-        and(eq(teachers.organizationId, authUser.organizationId), eq(teachers.email, normalizedEmail))
-      )
-      .limit(1);
+    await assertUniqueTeacherEmail(normalizedEmail, authUser.organizationId);
 
-    if (dupTeacher) {
-      return res.status(409).json({
-        error: 'A teacher with this email address already exists in your school.',
-      });
-    }
+    const generatedPassword = generateStrongPassword(12);
+    const { hash: passwordHash, salt: passwordSalt } = hashPassword(generatedPassword);
+    const accountUid = `local_${crypto.randomBytes(12).toString('hex')}`;
+    const now = new Date();
 
-    let linkedUserId: number | null = null;
-    const [existingUser] = await db
-      .select()
-      .from(userProfiles)
-      .where(eq(userProfiles.email, normalizedEmail))
-      .limit(1);
-
-    if (existingUser) {
-      linkedUserId = existingUser.id;
-      const profileUpdate: Record<string, unknown> = {
-        fullName: trimmedName,
-        isActive: true,
-        updatedAt: new Date(),
-      };
-      if (existingUser.role === 'student') {
-        profileUpdate.role = 'teacher';
+    const { created, createdUser } = db.transaction((tx) => {
+      const txDupUser = tx
+        .select({ id: userProfiles.id })
+        .from(userProfiles)
+        .where(sql`lower(${userProfiles.email}) = ${normalizedEmail}`)
+        .limit(1)
+        .get();
+      if (txDupUser) {
+        throw new ValidationError(
+          `An account with Gmail/email "${normalizedEmail}" already exists. Use a different email address.`,
+          409
+        );
       }
-      if (validLoginPassword) {
-        const { hash, salt } = hashPassword(validLoginPassword);
-        profileUpdate.passwordHash = hash;
-        profileUpdate.passwordSalt = salt;
-        profileUpdate.tokenVersion = (existingUser.tokenVersion || 1) + 1;
-      }
-      await db.update(userProfiles).set(profileUpdate).where(eq(userProfiles.id, existingUser.id));
 
-      const [member] = await db
-        .select()
-        .from(organizationMembers)
+      const txDupTeacher = tx
+        .select({ id: teachers.id })
+        .from(teachers)
         .where(
           and(
-            eq(organizationMembers.organizationId, authUser.organizationId),
-            eq(organizationMembers.userId, existingUser.id)
+            eq(teachers.organizationId, authUser.organizationId),
+            sql`lower(${teachers.email}) = ${normalizedEmail}`
           )
         )
-        .limit(1);
-      if (member) {
-        if (member.role === 'student' || member.status !== 'active') {
-          await db
-            .update(organizationMembers)
-            .set({
-              role: member.role === 'student' ? 'teacher' : member.role,
-              status: 'active',
-            })
-            .where(eq(organizationMembers.id, member.id));
-        }
-      } else {
-        await db.insert(organizationMembers).values({
-          organizationId: authUser.organizationId,
-          userId: existingUser.id,
-          role: 'teacher',
-          status: 'active',
-        });
+        .limit(1)
+        .get();
+      if (txDupTeacher) {
+        throw new ValidationError(
+          `Gmail/email "${normalizedEmail}" is already registered to another teacher.`,
+          409
+        );
       }
-    } else if (validLoginPassword) {
-      const { hash, salt } = hashPassword(validLoginPassword);
-      const [newUser] = await db
+
+      const txUser = tx
         .insert(userProfiles)
         .values({
-          uid: `tch_${crypto.randomBytes(10).toString('hex')}`,
+          uid: accountUid,
           email: normalizedEmail,
           fullName: trimmedName,
           role: 'teacher',
-          passwordHash: hash,
-          passwordSalt: salt,
+          passwordHash,
+          passwordSalt,
           tokenVersion: 1,
           isActive: true,
+          isDemo: false,
+          createdAt: now,
+          updatedAt: now,
         })
-        .returning();
-      linkedUserId = newUser.id;
-      await db
-        .insert(organizationMembers)
+        .returning({ id: userProfiles.id, email: userProfiles.email })
+        .get();
+
+      tx.insert(organizationMembers)
         .values({
           organizationId: authUser.organizationId,
-          userId: newUser.id,
+          userId: txUser.id,
           role: 'teacher',
           status: 'active',
+          createdAt: now,
         })
-        .onConflictDoNothing();
-    }
+        .run();
 
-    const code = teacherCode ? parseRequiredText(teacherCode, 'Teacher code', 40) : generateCode('TCH');
-    const [created] = await db
-      .insert(teachers)
-      .values({
-        organizationId: authUser.organizationId,
-        userId: linkedUserId,
-        teacherCode: code,
-        fullName: trimmedName,
-        email: normalizedEmail,
-        phone: cleanPhone,
-        subjectsList: cleanSubjects,
-        canMarkAttendance: canMarkAttendance !== false,
-        canScanQr: canScanQr !== false,
-        canManualVerify: canManualVerify !== false,
-        isActive: true,
-        isDemo: false,
-      })
-      .returning();
+      const txTeacher = tx
+        .insert(teachers)
+        .values({
+          organizationId: authUser.organizationId,
+          userId: txUser.id,
+          teacherCode: code,
+          fullName: trimmedName,
+          email: normalizedEmail,
+          phone: cleanPhone,
+          subjectsList: cleanSubjects,
+          canMarkAttendance: canMarkAttendance !== false,
+          canScanQr: canScanQr !== false,
+          canManualVerify: canManualVerify !== false,
+          isActive: true,
+          isDemo: false,
+        })
+        .returning()
+        .get();
+
+      return { created: txTeacher, createdUser: txUser };
+    });
 
     await logActivity({
       organizationId: authUser.organizationId,
@@ -506,10 +626,61 @@ router.post('/', requireRole('admin'), sensitiveMutationLimiter, async (req: Aut
       result: 'Success',
     });
 
-    res.status(201).json({ teacher: { ...created, assignments: [] } });
+    await logActivity({
+      organizationId: authUser.organizationId,
+      userId: authUser.id,
+      userName: authUser.fullName,
+      action: 'Teacher login account created',
+      entityType: 'user',
+      entityId: createdUser.id,
+      referenceText: `${created.fullName} (${createdUser.email})`,
+      result: 'Active',
+    });
+
+    await recordSecurityEvent({
+      organizationId: authUser.organizationId,
+      userId: authUser.id,
+      email: createdUser.email,
+      eventType: 'teacher_account_created',
+      severity: 'info',
+      req,
+      details: {
+        teacherId: created.id,
+        teacherUserId: createdUser.id,
+        provisionedBy: 'admin_registration',
+      },
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(201).json({
+      teacher: {
+        ...created,
+        accountStatus: 'active' as TeacherAccountStatus,
+        loginEmail: createdUser.email,
+        assignments: [],
+      },
+      credentials: {
+        teacherId: created.id,
+        teacherName: created.fullName,
+        loginId: createdUser.email,
+        password: generatedPassword,
+        mode: 'created' as const,
+      },
+    });
   } catch (err) {
     if (err instanceof ValidationError) {
       return res.status(err.status).json({ error: err.message });
+    }
+    const constraintMsg = getSqliteConstraintMessage(err);
+    if (constraintMsg.includes('UNIQUE constraint failed')) {
+      if (constraintMsg.includes('teacher_code') || constraintMsg.includes('teachers_org_code')) {
+        return res.status(409).json({
+          error: 'A teacher with this teacher code already exists in your school.',
+        });
+      }
+      return res.status(409).json({
+        error: 'An account with this Gmail/email address already exists.',
+      });
     }
     console.error('Create teacher error:', err);
     res.status(400).json({ error: 'Failed to add teacher (duplicate teacher ID or invalid data)' });
@@ -530,7 +701,6 @@ router.patch('/:id', requireRole('admin'), sensitiveMutationLimiter, async (req:
       canScanQr,
       canManualVerify,
       isActive,
-      loginPassword,
     } = req.body || {};
 
     const [existingTeacher] = await db
@@ -543,27 +713,13 @@ router.patch('/:id', requireRole('admin'), sensitiveMutationLimiter, async (req:
       return res.status(404).json({ error: 'Teacher not found' });
     }
 
-    const validLoginPassword =
-      loginPassword !== undefined && loginPassword !== ''
-        ? validatePasswordStrength(loginPassword, 'Password')
-        : null;
-
     const nextEmail = email !== undefined ? parseEmail(email, true) : existingTeacher.email;
-    if (nextEmail !== existingTeacher.email) {
-      const [dupEmail] = await db
-        .select({ id: teachers.id })
-        .from(teachers)
-        .where(
-          and(
-            eq(teachers.organizationId, authUser.organizationId),
-            eq(teachers.email, nextEmail),
-            ne(teachers.id, teacherId)
-          )
-        )
-        .limit(1);
-      if (dupEmail) {
-        return res.status(409).json({ error: 'Another teacher already uses this email address' });
-      }
+    const emailChanged = nextEmail.toLowerCase() !== existingTeacher.email.toLowerCase();
+    if (emailChanged) {
+      await assertUniqueTeacherEmail(nextEmail, authUser.organizationId, {
+        excludeUserId: existingTeacher.userId,
+        excludeTeacherId: teacherId,
+      });
     }
 
     const nextName =
@@ -575,92 +731,60 @@ router.patch('/:id', requireRole('admin'), sensitiveMutationLimiter, async (req:
         ? parseRequiredText(teacherCode, 'Teacher code', 40)
         : existingTeacher.teacherCode;
 
-    let linkedUserId = existingTeacher.userId;
+    const linked = await getLinkedTeacherAccount(authUser.organizationId, existingTeacher.userId);
+    const now = new Date();
 
-    if (linkedUserId) {
-      const userUpdates: Record<string, unknown> = {
-        fullName: nextName,
-        email: nextEmail,
-        updatedAt: new Date(),
-      };
-      if (isActive !== undefined) {
-        userUpdates.isActive = Boolean(isActive);
+    const updated = db.transaction((tx) => {
+      if (linked && linked.profile.role === 'teacher') {
+        const userUpdates: Record<string, unknown> = {
+          fullName: nextName,
+          email: nextEmail,
+          updatedAt: now,
+        };
+        if (isActive !== undefined) {
+          userUpdates.isActive = Boolean(isActive);
+        }
+        if (isActive === false || emailChanged) {
+          userUpdates.tokenVersion = sql`${userProfiles.tokenVersion} + 1`;
+        }
+        tx.update(userProfiles)
+          .set(userUpdates)
+          .where(and(eq(userProfiles.id, linked.profile.id), eq(userProfiles.role, 'teacher')))
+          .run();
+
+        if (isActive !== undefined) {
+          tx.update(organizationMembers)
+            .set({ status: Boolean(isActive) ? 'active' : 'inactive' })
+            .where(
+              and(
+                eq(organizationMembers.userId, linked.profile.id),
+                eq(organizationMembers.organizationId, authUser.organizationId)
+              )
+            )
+            .run();
+        }
       }
-      if (validLoginPassword) {
-        const { hash, salt } = hashPassword(validLoginPassword);
-        userUpdates.passwordHash = hash;
-        userUpdates.passwordSalt = salt;
-      }
-      if (validLoginPassword || isActive === false) {
-        userUpdates.tokenVersion = sql`${userProfiles.tokenVersion} + 1`;
-      }
-      await db.update(userProfiles).set(userUpdates).where(eq(userProfiles.id, linkedUserId));
-    } else if (validLoginPassword) {
-      const [existingUser] = await db
-        .select()
-        .from(userProfiles)
-        .where(eq(userProfiles.email, nextEmail))
-        .limit(1);
-      const { hash, salt } = hashPassword(validLoginPassword);
-      if (existingUser) {
-        linkedUserId = existingUser.id;
-        await db
-          .update(userProfiles)
-          .set({
-            fullName: nextName,
-            role: existingUser.role === 'student' ? 'teacher' : existingUser.role,
-            passwordHash: hash,
-            passwordSalt: salt,
-            tokenVersion: (existingUser.tokenVersion || 1) + 1,
-            isActive: isActive !== undefined ? Boolean(isActive) : true,
-            updatedAt: new Date(),
-          })
-          .where(eq(userProfiles.id, existingUser.id));
-      } else {
-        const [newUser] = await db
-          .insert(userProfiles)
-          .values({
-            uid: `tch_${crypto.randomBytes(10).toString('hex')}`,
-            email: nextEmail,
-            fullName: nextName,
-            role: 'teacher',
-            passwordHash: hash,
-            passwordSalt: salt,
-            tokenVersion: 1,
-            isActive: isActive !== undefined ? Boolean(isActive) : true,
-          })
-          .returning();
-        linkedUserId = newUser.id;
-      }
-      await db
-        .insert(organizationMembers)
-        .values({
-          organizationId: authUser.organizationId,
-          userId: linkedUserId,
-          role: 'teacher',
-          status: 'active',
+
+      return tx
+        .update(teachers)
+        .set({
+          fullName: nextName,
+          email: nextEmail,
+          teacherCode: nextCode,
+          ...(phone !== undefined ? { phone: sanitizeText(phone, 40) } : {}),
+          ...(Array.isArray(subjectsList) ? { subjectsList: sanitizeSubjectsList(subjectsList) } : {}),
+          ...(canMarkAttendance !== undefined ? { canMarkAttendance: Boolean(canMarkAttendance) } : {}),
+          ...(canScanQr !== undefined ? { canScanQr: Boolean(canScanQr) } : {}),
+          ...(canManualVerify !== undefined ? { canManualVerify: Boolean(canManualVerify) } : {}),
+          ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
+          updatedAt: now,
         })
-        .onConflictDoNothing();
-    }
+        .where(and(eq(teachers.id, teacherId), eq(teachers.organizationId, authUser.organizationId)))
+        .returning()
+        .get();
+    });
 
-    const [updated] = await db
-      .update(teachers)
-      .set({
-        userId: linkedUserId,
-        fullName: nextName,
-        email: nextEmail,
-        teacherCode: nextCode,
-        ...(phone !== undefined ? { phone: sanitizeText(phone, 40) } : {}),
-        ...(Array.isArray(subjectsList) ? { subjectsList: sanitizeSubjectsList(subjectsList) } : {}),
-        ...(canMarkAttendance !== undefined ? { canMarkAttendance: Boolean(canMarkAttendance) } : {}),
-        ...(canScanQr !== undefined ? { canScanQr: Boolean(canScanQr) } : {}),
-        ...(canManualVerify !== undefined ? { canManualVerify: Boolean(canManualVerify) } : {}),
-        ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
-        updatedAt: new Date(),
-      })
-      .where(and(eq(teachers.id, teacherId), eq(teachers.organizationId, authUser.organizationId)))
-      .returning();
-
+    const refreshedLinked = await getLinkedTeacherAccount(authUser.organizationId, updated.userId);
     const assignments = await getHydratedAssignments(authUser.organizationId, updated.id);
 
     const actionText =
@@ -681,15 +805,281 @@ router.patch('/:id', requireRole('admin'), sensitiveMutationLimiter, async (req:
       result: 'Success',
     });
 
-    res.json({ teacher: { ...updated, assignments } });
+    res.json({
+      teacher: {
+        ...updated,
+        accountStatus: resolveAccountStatus(
+          refreshedLinked?.profile || null,
+          refreshedLinked?.membership?.status || null
+        ),
+        loginEmail: refreshedLinked?.profile.email || '',
+        assignments,
+      },
+    });
   } catch (err) {
     if (err instanceof ValidationError) {
       return res.status(err.status).json({ error: err.message });
+    }
+    const constraintMsg = getSqliteConstraintMessage(err);
+    if (constraintMsg.includes('UNIQUE constraint failed')) {
+      return res.status(409).json({
+        error: 'Update conflicts with an existing Gmail/email address or teacher code.',
+      });
     }
     console.error('Update teacher error:', err);
     res.status(400).json({ error: 'Failed to update teacher (check duplicate email or teacher code)' });
   }
 });
+
+// Admin: Provision a login account for an existing teacher without a linked account
+router.post('/:id/account', requireRole('admin'), sensitiveMutationLimiter, async (req: AuthRequest, res) => {
+  try {
+    const authUser = req.authUser!;
+    const teacherId = parsePositiveInt(req.params.id, 'teacher ID');
+
+    const [existing] = await db
+      .select()
+      .from(teachers)
+      .where(and(eq(teachers.id, teacherId), eq(teachers.organizationId, authUser.organizationId)))
+      .limit(1);
+    if (!existing) return res.status(404).json({ error: 'Teacher not found' });
+
+    if (existing.userId) {
+      return res.status(409).json({
+        error: 'This teacher already has a login account. Use Reset Password to generate new credentials.',
+      });
+    }
+
+    const suppliedEmail =
+      req.body && req.body.email !== undefined ? sanitizeText(req.body.email, 254) : '';
+    const candidateEmail = suppliedEmail || sanitizeText(existing.email, 254);
+    if (!candidateEmail) {
+      return res.status(400).json({
+        error: 'Please enter a valid Gmail/email address to create this teacher login account.',
+      });
+    }
+    const cleanEmail = parseEmail(candidateEmail, true);
+    await assertUniqueTeacherEmail(cleanEmail, authUser.organizationId, {
+      excludeTeacherId: existing.id,
+    });
+
+    const generatedPassword = generateStrongPassword(12);
+    const { hash: passwordHash, salt: passwordSalt } = hashPassword(generatedPassword);
+    const accountUid = `local_${crypto.randomBytes(12).toString('hex')}`;
+    const now = new Date();
+
+    const createdUser = db.transaction((tx) => {
+      const txTeacherCheck = tx
+        .select({ userId: teachers.userId })
+        .from(teachers)
+        .where(
+          and(eq(teachers.id, teacherId), eq(teachers.organizationId, authUser.organizationId))
+        )
+        .limit(1)
+        .get();
+      if (txTeacherCheck?.userId) {
+        throw new ValidationError('This teacher already has a login account.', 409);
+      }
+
+      const txDupUser = tx
+        .select({ id: userProfiles.id })
+        .from(userProfiles)
+        .where(sql`lower(${userProfiles.email}) = ${cleanEmail}`)
+        .limit(1)
+        .get();
+      if (txDupUser) {
+        throw new ValidationError(
+          `An account with Gmail/email "${cleanEmail}" already exists. Use a different email address.`,
+          409
+        );
+      }
+
+      const txUser = tx
+        .insert(userProfiles)
+        .values({
+          uid: accountUid,
+          email: cleanEmail,
+          fullName: existing.fullName,
+          role: 'teacher',
+          passwordHash,
+          passwordSalt,
+          tokenVersion: 1,
+          isActive: Boolean(existing.isActive),
+          isDemo: false,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning({ id: userProfiles.id, email: userProfiles.email, isActive: userProfiles.isActive })
+        .get();
+
+      tx.insert(organizationMembers)
+        .values({
+          organizationId: authUser.organizationId,
+          userId: txUser.id,
+          role: 'teacher',
+          status: existing.isActive ? 'active' : 'inactive',
+          createdAt: now,
+        })
+        .run();
+
+      tx.update(teachers)
+        .set({ userId: txUser.id, email: cleanEmail, updatedAt: now })
+        .where(
+          and(eq(teachers.id, teacherId), eq(teachers.organizationId, authUser.organizationId))
+        )
+        .run();
+
+      return txUser;
+    });
+
+    await logActivity({
+      organizationId: authUser.organizationId,
+      userId: authUser.id,
+      userName: authUser.fullName,
+      action: 'Teacher login account created',
+      entityType: 'user',
+      entityId: createdUser.id,
+      referenceText: `${existing.fullName} (${createdUser.email})`,
+      result: existing.isActive ? 'Active' : 'Inactive',
+    });
+
+    await recordSecurityEvent({
+      organizationId: authUser.organizationId,
+      userId: authUser.id,
+      email: createdUser.email,
+      eventType: 'teacher_account_created',
+      severity: 'info',
+      req,
+      details: {
+        teacherId: existing.id,
+        teacherUserId: createdUser.id,
+        provisionedBy: 'admin_manual_provision',
+      },
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(201).json({
+      accountStatus: resolveAccountStatus(createdUser, existing.isActive ? 'active' : 'inactive'),
+      loginEmail: createdUser.email,
+      userId: createdUser.id,
+      credentials: {
+        teacherId: existing.id,
+        teacherName: existing.fullName,
+        loginId: createdUser.email,
+        password: generatedPassword,
+        mode: 'created' as const,
+      },
+    });
+  } catch (err) {
+    if (err instanceof ValidationError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    const constraintMsg = getSqliteConstraintMessage(err);
+    if (constraintMsg.includes('UNIQUE constraint failed')) {
+      return res.status(409).json({
+        error: 'An account with this Gmail/email address already exists.',
+      });
+    }
+    console.error('Create teacher account error:', err);
+    res.status(500).json({ error: 'Failed to create teacher login account' });
+  }
+});
+
+// Admin: Reset a teacher's password and immediately revoke older active sessions
+router.post(
+  '/:id/account/reset-password',
+  requireRole('admin'),
+  sensitiveMutationLimiter,
+  async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.authUser!;
+      const teacherId = parsePositiveInt(req.params.id, 'teacher ID');
+
+      const [existing] = await db
+        .select()
+        .from(teachers)
+        .where(
+          and(eq(teachers.id, teacherId), eq(teachers.organizationId, authUser.organizationId))
+        )
+        .limit(1);
+      if (!existing) return res.status(404).json({ error: 'Teacher not found' });
+
+      if (!existing.userId) {
+        return res.status(400).json({
+          error: 'This teacher does not have a login account yet. Create a login account first.',
+        });
+      }
+
+      const linked = await getLinkedTeacherAccount(authUser.organizationId, existing.userId);
+      if (!linked || !linked.membership || linked.profile.role !== 'teacher') {
+        return res.status(404).json({ error: 'Linked teacher login account not found' });
+      }
+
+      const generatedPassword = generateStrongPassword(12);
+      const { hash: passwordHash, salt: passwordSalt } = hashPassword(generatedPassword);
+      const nextTokenVersion = (linked.profile.tokenVersion ?? 1) + 1;
+      const now = new Date();
+
+      await db
+        .update(userProfiles)
+        .set({
+          passwordHash,
+          passwordSalt,
+          tokenVersion: nextTokenVersion,
+          resetTokenHash: null,
+          resetTokenExpiresAt: null,
+          updatedAt: now,
+        })
+        .where(and(eq(userProfiles.id, linked.profile.id), eq(userProfiles.role, 'teacher')));
+
+      await clearLoginAttempts(buildLockoutKey(linked.profile.email));
+
+      await logActivity({
+        organizationId: authUser.organizationId,
+        userId: authUser.id,
+        userName: authUser.fullName,
+        action: 'Teacher password reset',
+        entityType: 'user',
+        entityId: linked.profile.id,
+        referenceText: `${existing.fullName} (${linked.profile.email})`,
+        result: 'Success',
+      });
+
+      await recordSecurityEvent({
+        organizationId: authUser.organizationId,
+        userId: authUser.id,
+        email: linked.profile.email,
+        eventType: 'teacher_password_reset',
+        severity: 'info',
+        req,
+        details: {
+          teacherId: existing.id,
+          teacherUserId: linked.profile.id,
+          sessionsRevoked: true,
+        },
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        accountStatus: resolveAccountStatus(linked.profile, linked.membership.status),
+        loginEmail: linked.profile.email,
+        credentials: {
+          teacherId: existing.id,
+          teacherName: existing.fullName,
+          loginId: linked.profile.email,
+          password: generatedPassword,
+          mode: 'reset' as const,
+        },
+      });
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      console.error('Reset teacher password error:', err);
+      res.status(500).json({ error: 'Failed to reset teacher password' });
+    }
+  }
+);
 
 router.delete('/:id', requireRole('admin'), sensitiveMutationLimiter, async (req: AuthRequest, res) => {
   try {
@@ -717,7 +1107,16 @@ router.delete('/:id', requireRole('admin'), sensitiveMutationLimiter, async (req
             tokenVersion: (linkedProfile.tokenVersion || 1) + 1,
             updatedAt: new Date(),
           })
-          .where(eq(userProfiles.id, linkedProfile.id));
+          .where(and(eq(userProfiles.id, linkedProfile.id), eq(userProfiles.role, 'teacher')));
+        await db
+          .update(organizationMembers)
+          .set({ status: 'inactive' })
+          .where(
+            and(
+              eq(organizationMembers.userId, linkedProfile.id),
+              eq(organizationMembers.organizationId, authUser.organizationId)
+            )
+          );
       }
     }
 

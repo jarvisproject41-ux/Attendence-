@@ -94,9 +94,22 @@ export interface ScheduleItem {
   isDemo: boolean;
 }
 
+export type StudentAccountStatus = 'active' | 'deactivated' | 'none';
+
+export interface GeneratedStudentCredentials {
+  studentId: number;
+  studentName: string;
+  loginId: string;
+  password: string;
+  mode: 'created' | 'reset';
+}
+
 export interface StudentItem {
   id: number;
   studentCode: string;
+  userId?: number | null;
+  accountStatus?: StudentAccountStatus;
+  loginEmail?: string;
   fullName: string;
   rollNumber: string;
   classId: number;
@@ -153,10 +166,31 @@ export interface AttendanceRow {
   notes: string;
 }
 
-export type SmsGatewayProvider = 'msg91' | 'fast2sms' | 'twilio' | 'custom_dlt_webhook';
+export type SmsGatewayProvider =
+  | 'android_sim'
+  | 'msg91'
+  | 'fast2sms'
+  | 'twilio'
+  | 'custom_dlt_webhook';
 export type SmsNotificationProvider = SmsGatewayProvider;
-export type SmsEventType = 'check_in' | 'check_out';
-export type SmsDeliveryStatus = 'pending' | 'sent' | 'delivered' | 'failed';
+export type AndroidGatewayConnectionMode = 'agent_polling' | 'http_push';
+export type SmsRecipientType = 'parent' | 'admin';
+export type SmsEventType = 'check_in' | 'check_out' | 'test';
+export type SmsDeliveryStatus = 'pending' | 'sending' | 'sent' | 'delivered' | 'failed';
+
+export interface AndroidGatewayLiveStatus {
+  mode: AndroidGatewayConnectionMode;
+  state: 'online' | 'waiting' | 'offline' | 'unpaired' | 'ready';
+  label: string;
+  detail: string;
+  online: boolean;
+  tokenConfigured: boolean;
+  endpointConfigured: boolean;
+  deviceName: string;
+  lastSeenAt: string | null;
+  battery: number | null;
+  lastError: string;
+}
 
 export interface SmsSettings {
   id: number;
@@ -165,6 +199,13 @@ export interface SmsSettings {
   gatewayProvider: SmsGatewayProvider;
   senderId: string;
   countryCode: string;
+  adminMobileNumber: string;
+  parentNotificationsEnabled: boolean;
+  adminNotificationsEnabled: boolean;
+  androidGatewayConnectionMode: AndroidGatewayConnectionMode;
+  androidGatewayEndpointUrl: string;
+  androidGatewayTokenConfigured: boolean;
+  androidGatewayStatus: AndroidGatewayLiveStatus;
   dltEntityId: string;
   dltCheckInTemplateId: string;
   dltCheckOutTemplateId: string;
@@ -174,6 +215,7 @@ export interface SmsSettings {
 }
 
 export interface SmsProviderEnvStatus {
+  android_sim: boolean;
   msg91: boolean;
   fast2sms: boolean;
   twilio: boolean;
@@ -188,6 +230,7 @@ export interface SmsNotificationsSummary {
   delivered: number;
   failed: number;
   pending: number;
+  sending: number;
 }
 
 export interface SmsNotificationItem {
@@ -198,6 +241,7 @@ export interface SmsNotificationItem {
   attendanceRecordId: number;
   attendanceDate: string;
   eventType: SmsEventType;
+  recipientType: SmsRecipientType;
   recipientPhone: string;
   senderIdentity: string;
   messageBody: string;
@@ -224,11 +268,28 @@ export interface SmsDispatchOutcome {
   messageBody?: string;
   errorMessage?: string;
   gatewayProvider?: string;
+  gatewayOnline?: boolean;
+  adminNotified?: boolean;
+  adminStatus?: SmsDeliveryStatus;
+  adminPhone?: string;
+}
+
+export type TeacherAccountStatus = 'active' | 'deactivated' | 'none';
+
+export interface GeneratedTeacherCredentials {
+  teacherId: number;
+  teacherName: string;
+  loginId: string;
+  password: string;
+  mode: 'created' | 'reset';
 }
 
 export interface TeacherItem {
   id: number;
   teacherCode: string;
+  userId?: number | null;
+  accountStatus?: TeacherAccountStatus;
+  loginEmail?: string;
   fullName: string;
   email: string;
   phone: string;
@@ -267,4 +328,37 @@ export interface NotificationItem {
   message: string;
   isRead: boolean;
   createdAt: string;
+}
+
+export interface FirebaseStatusReport {
+  configured: boolean;
+  projectId: string;
+  firestoreDatabaseId: string;
+  storageBucket: string;
+  hydrated: boolean;
+  migratedAt: string | null;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  pendingChanges: number;
+  pendingPhotos: number;
+  uploadedPhotos: number;
+  syncedDocsCount: number;
+  storageBucketStatus: 'enabled' | 'not_enabled' | 'unknown';
+  hasActiveFirebaseSession: boolean;
+  firebaseEmail: string | null;
+  localRowTotal: number;
+  localCounts: Record<string, number>;
+  quotaExceeded: boolean;
+}
+
+export interface FirebaseSyncSummary {
+  synced: number;
+  skipped: number;
+  deleted: number;
+  failed: number;
+  photosUploaded: number;
+  photosPending: number;
+  quotaExceeded: boolean;
+  storageBucketStatus: 'enabled' | 'not_enabled' | 'unknown';
+  error?: string;
 }

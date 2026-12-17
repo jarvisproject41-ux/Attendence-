@@ -17,6 +17,14 @@ import {
 import { type AuthRequest, requireAuth, requireRole } from '../auth.ts';
 import { seedDemoDataset } from '../demoSeed.ts';
 import { logActivity, todayIsoDate } from '../helpers.ts';
+import {
+  extractVerifiedFirebaseCaller,
+  type FirebaseRequest,
+  getFirebaseSyncStatus,
+  hydrateFromFirestoreIfNeeded,
+  migrateExistingSqliteToFirestore,
+  syncPendingChangesToFirestore,
+} from '../firebase/firestoreSync.ts';
 import { sensitiveMutationLimiter } from '../security/rateLimiter.ts';
 import { getRecentSecurityEvents } from '../security/securityEvents.ts';
 import {
@@ -227,15 +235,14 @@ router.get('/activity-logs', async (req: AuthRequest, res) => {
 router.get('/notifications', async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
+    const recipientFilter =
+      authUser.role === 'student'
+        ? eq(notifications.userId, authUser.id)
+        : or(eq(notifications.userId, authUser.id), isNull(notifications.userId));
     const rows = await db
       .select()
       .from(notifications)
-      .where(
-        and(
-          eq(notifications.organizationId, authUser.organizationId),
-          or(eq(notifications.userId, authUser.id), isNull(notifications.userId))
-        )
-      )
+      .where(and(eq(notifications.organizationId, authUser.organizationId), recipientFilter))
       .orderBy(desc(notifications.createdAt))
       .limit(100);
 
@@ -251,6 +258,10 @@ router.patch('/notifications/:id/read', sensitiveMutationLimiter, async (req: Au
   try {
     const authUser = req.authUser!;
     const id = parsePositiveInt(req.params.id, 'notification ID');
+    const recipientFilter =
+      authUser.role === 'student'
+        ? eq(notifications.userId, authUser.id)
+        : or(eq(notifications.userId, authUser.id), isNull(notifications.userId));
     await db
       .update(notifications)
       .set({ isRead: true })
@@ -258,7 +269,7 @@ router.patch('/notifications/:id/read', sensitiveMutationLimiter, async (req: Au
         and(
           eq(notifications.id, id),
           eq(notifications.organizationId, authUser.organizationId),
-          or(eq(notifications.userId, authUser.id), isNull(notifications.userId))
+          recipientFilter
         )
       );
     res.json({ ok: true });
@@ -274,15 +285,14 @@ router.patch('/notifications/:id/read', sensitiveMutationLimiter, async (req: Au
 router.post('/notifications/read-all', sensitiveMutationLimiter, async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
+    const recipientFilter =
+      authUser.role === 'student'
+        ? eq(notifications.userId, authUser.id)
+        : or(eq(notifications.userId, authUser.id), isNull(notifications.userId));
     await db
       .update(notifications)
       .set({ isRead: true })
-      .where(
-        and(
-          eq(notifications.organizationId, authUser.organizationId),
-          or(eq(notifications.userId, authUser.id), isNull(notifications.userId))
-        )
-      );
+      .where(and(eq(notifications.organizationId, authUser.organizationId), recipientFilter));
     res.json({ ok: true });
   } catch (err) {
     console.error('Mark all notifications read error:', err);
@@ -473,5 +483,92 @@ router.delete('/demo/clear', requireRole('admin'), sensitiveMutationLimiter, asy
     res.status(500).json({ error: 'Failed to clear sample records' });
   }
 });
+
+router.get('/firebase/status', requireRole('admin'), async (req: AuthRequest, res) => {
+  try {
+    const probeStorage = req.query.probe === '1';
+    const status = await getFirebaseSyncStatus(req as FirebaseRequest, { probeStorage });
+    res.json({ status });
+  } catch (err) {
+    console.error('Firebase status error:', err instanceof Error ? err.message : 'Unknown error');
+    res.status(500).json({ error: 'Failed to inspect Firebase cloud database status' });
+  }
+});
+
+router.post(
+  '/firebase/sync',
+  requireRole('admin'),
+  sensitiveMutationLimiter,
+  async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.authUser!;
+      const caller = await extractVerifiedFirebaseCaller(req as FirebaseRequest);
+      if (!caller) {
+        return res.status(400).json({
+          error: 'Please sign in with Google to synchronize data with Firebase Firestore.',
+        });
+      }
+
+      const sync = await syncPendingChangesToFirestore(caller);
+      const migration = await migrateExistingSqliteToFirestore(caller, { recheckStorage: true });
+      const status = await getFirebaseSyncStatus(req as FirebaseRequest);
+
+      await logActivity({
+        organizationId: authUser.organizationId,
+        userId: authUser.id,
+        userName: authUser.fullName,
+        action: 'Cloud database synced',
+        entityType: 'organization',
+        entityId: authUser.organizationId,
+        referenceText: `Synced ${sync.synced + migration.synced}, skipped ${migration.skipped}, photos uploaded ${sync.photosUploaded + migration.photosUploaded}`,
+        result: sync.failed + migration.failed === 0 && !migration.quotaExceeded ? 'Success' : 'Partial',
+      });
+
+      res.json({ ok: true, sync, migration, status });
+    } catch (err) {
+      console.error('Firebase sync error:', err instanceof Error ? err.message : 'Unknown error');
+      res.status(500).json({ error: 'Failed to synchronize with Firebase Firestore' });
+    }
+  }
+);
+
+router.post(
+  '/firebase/restore',
+  requireRole('admin'),
+  sensitiveMutationLimiter,
+  async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.authUser!;
+      const caller = await extractVerifiedFirebaseCaller(req as FirebaseRequest);
+      if (!caller) {
+        return res.status(400).json({
+          error: 'Please sign in with Google to restore data from Firebase Firestore.',
+        });
+      }
+
+      const hydration = await hydrateFromFirestoreIfNeeded(caller, { force: true });
+      if (hydration.error) {
+        return res.status(502).json({ error: hydration.error });
+      }
+      const status = await getFirebaseSyncStatus(req as FirebaseRequest);
+
+      await logActivity({
+        organizationId: authUser.organizationId,
+        userId: authUser.id,
+        userName: authUser.fullName,
+        action: 'Cloud database restored',
+        entityType: 'organization',
+        entityId: authUser.organizationId,
+        referenceText: `Restored ${hydration.totalRestored} records from Firebase Firestore`,
+        result: 'Success',
+      });
+
+      res.json({ ok: true, hydration, status });
+    } catch (err) {
+      console.error('Firebase restore error:', err instanceof Error ? err.message : 'Unknown error');
+      res.status(500).json({ error: 'Failed to restore data from Firebase Firestore' });
+    }
+  }
+);
 
 export default router;

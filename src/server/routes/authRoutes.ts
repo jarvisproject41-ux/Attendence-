@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { type Request, Router } from 'express';
-import { and, count, eq } from 'drizzle-orm';
-import { db } from '../../db/index.ts';
+import { and, count, eq, isNull, sql } from 'drizzle-orm';
+import { db, getSyncState } from '../../db/index.ts';
 import {
   organizationMembers,
   organizations,
@@ -25,6 +25,12 @@ import {
 } from '../auth.ts';
 import { seedDemoDataset } from '../demoSeed.ts';
 import { createNotification, generateCode, logActivity } from '../helpers.ts';
+import {
+  type FirebaseCallerContext,
+  hydrateFromFirestoreIfNeeded,
+  migrateExistingSqliteToFirestore,
+  syncPendingChangesToFirestore,
+} from '../firebase/firestoreSync.ts';
 import { verifyFirebaseTokenSafely } from '../security/firebaseGuard.ts';
 import {
   buildLockoutKey,
@@ -346,8 +352,14 @@ router.post('/register', authSensitiveLimiter, async (req, res) => {
     } else if (assignedRole === 'student') {
       await db
         .update(students)
-        .set({ userId: created.id })
-        .where(eq(students.email, normalizedEmail));
+        .set({ userId: created.id, updatedAt: new Date() })
+        .where(
+          and(
+            eq(students.organizationId, org.id),
+            isNull(students.userId),
+            sql`lower(${students.email}) = ${normalizedEmail}`
+          )
+        );
     }
 
     if (isFirstAdmin) {
@@ -559,6 +571,22 @@ router.post('/google', authSensitiveLimiter, async (req, res) => {
     }
 
     const normalizedEmail = verified.email;
+    const firebaseCaller: FirebaseCallerContext = {
+      uid: verified.uid,
+      email: normalizedEmail.trim().toLowerCase(),
+      emailVerified: verified.emailVerified,
+      idToken,
+    };
+
+    try {
+      await hydrateFromFirestoreIfNeeded(firebaseCaller);
+    } catch (hydrateErr) {
+      console.warn(
+        'Firestore hydration skipped during Google sign-in:',
+        hydrateErr instanceof Error ? hydrateErr.message : 'Unknown error'
+      );
+    }
+
     const org = await ensureDefaultOrganization();
 
     const [{ value: adminCount }] = await db
@@ -694,6 +722,19 @@ router.post('/google', authSensitiveLimiter, async (req, res) => {
     });
     setSessionCookie(req, res, token);
 
+    try {
+      if (authUser.role === 'admin' && !getSyncState('migrated_at')) {
+        await migrateExistingSqliteToFirestore(firebaseCaller);
+      } else {
+        await syncPendingChangesToFirestore(firebaseCaller);
+      }
+    } catch (syncErr) {
+      console.warn(
+        'Firestore sync skipped during Google sign-in:',
+        syncErr instanceof Error ? syncErr.message : 'Unknown error'
+      );
+    }
+
     res.json({ token, user: authUser });
   } catch (err) {
     console.error('Google login error:', err);
@@ -766,6 +807,19 @@ router.post(
         .where(eq(userProfiles.email, normalizedEmail))
         .limit(1);
       if (!profile) {
+        return res.status(404).json({ error: 'User account not found' });
+      }
+      const [targetMembership] = await db
+        .select({ id: organizationMembers.id })
+        .from(organizationMembers)
+        .where(
+          and(
+            eq(organizationMembers.userId, profile.id),
+            eq(organizationMembers.organizationId, req.authUser!.organizationId)
+          )
+        )
+        .limit(1);
+      if (!targetMembership) {
         return res.status(404).json({ error: 'User account not found' });
       }
       const resetCode = crypto.randomBytes(4).toString('hex').toUpperCase();

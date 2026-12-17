@@ -287,7 +287,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           {mode === 'login' && (
             <form onSubmit={handleLogin} className="space-y-3.5">
               <div>
-                <label className="block text-xs font-medium text-[#263247] mb-1">Email</label>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Email / Gmail
+                </label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-[#94A3B8] absolute left-3 top-2.5" />
                   <input
@@ -295,7 +297,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@school.edu"
+                    placeholder="you@gmail.com"
                     className="w-full h-9 pl-9 pr-3 text-sm border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
                   />
                 </div>
@@ -335,6 +337,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               >
                 {loading ? 'Signing in...' : 'Sign in'}
               </button>
+
+              <p className="text-[11px] text-[#64748B] text-center leading-snug">
+                Students sign in with their registered Gmail address and the password provided by
+                their Administrator.
+              </p>
 
               {passkeyStatus.supported && (
                 <div className="space-y-1.5">

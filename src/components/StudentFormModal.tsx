@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, Trash2, Upload, User, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
-import type { ClassItem, StudentItem } from '../types.ts';
+import type { ClassItem, GeneratedStudentCredentials, StudentItem } from '../types.ts';
 
 interface StudentFormModalProps {
   classes: ClassItem[];
@@ -10,7 +10,7 @@ interface StudentFormModalProps {
   initialName?: string;
   editStudent?: StudentItem | null;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (credentials?: GeneratedStudentCredentials) => void;
 }
 
 const BLOOD_GROUPS = ['', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
@@ -165,6 +165,9 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
     e.preventDefault();
     setError(null);
 
+    const trimmedEmail = email.trim().toLowerCase();
+    const emailPattern = /^[^\s@<>()[\]\\,;:\s@"]+@[^\s@<>()[\]\\,;:\s@"]+\.[^\s@<>()[\]\\,;:\s@"]{2,}$/;
+
     if (!editStudent) {
       if (!photoData) {
         setError('A registered student photograph is required before saving.');
@@ -174,6 +177,18 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
         setError('Student or parent/guardian consent is required to store the photograph.');
         return;
       }
+      if (!trimmedEmail || !emailPattern.test(trimmedEmail)) {
+        setError(
+          'Please enter a valid Student Gmail / email address. It will be used as the student Login ID.'
+        );
+        return;
+      }
+    } else if (trimmedEmail && !emailPattern.test(trimmedEmail)) {
+      setError('Please enter a valid email address.');
+      return;
+    } else if (editStudent.userId && !trimmedEmail) {
+      setError('Email address is required while this student has an active linked login account.');
+      return;
     }
 
     const cleanedParentPhone = guardianContact.replace(/[\s\-().]/g, '');
@@ -251,18 +266,20 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
             }),
           });
         }
+        onSaved();
       } else {
-        await apiRequest('/api/students', {
+        const res = await apiRequest<{ credentials?: GeneratedStudentCredentials }>('/api/students', {
           method: 'POST',
           body: JSON.stringify({
             ...payload,
+            email: trimmedEmail,
             photoData,
             photoConsent,
             consentBy: consentBy || guardianName || fatherName || fullName,
           }),
         });
+        onSaved(res?.credentials);
       }
-      onSaved();
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save student');
@@ -598,15 +615,29 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-[#263247] mb-1">
-                  Email Address
+                  {!editStudent
+                    ? 'Student Gmail Address *'
+                    : editStudent.userId
+                      ? 'Student Gmail (Login ID) *'
+                      : 'Gmail / Email Address'}
                 </label>
                 <input
                   type="email"
+                  required={!editStudent || Boolean(editStudent.userId)}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="student@school.edu"
+                  placeholder="student@gmail.com"
                   className="w-full h-9 px-3 text-xs border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
                 />
+                {!editStudent ? (
+                  <p className="text-[10.5px] text-[#64748B] mt-1 leading-snug">
+                    Used as Login ID. Password is generated automatically.
+                  </p>
+                ) : editStudent.userId ? (
+                  <p className="text-[10.5px] text-[#64748B] mt-1 leading-snug">
+                    Updating this also updates the student&apos;s sign-in email.
+                  </p>
+                ) : null}
               </div>
 
               <div>

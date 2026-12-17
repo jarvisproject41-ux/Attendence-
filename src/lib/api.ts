@@ -1,4 +1,4 @@
-import { getGoogleAccessToken } from './firebase.ts';
+import { getFreshFirebaseIdToken, getGoogleAccessToken } from './firebase.ts';
 
 let memorySessionToken: string | null = null;
 
@@ -38,6 +38,17 @@ export async function apiRequest<T>(
     const googleToken = getGoogleAccessToken();
     if (googleToken) {
       headers.set('X-Google-Access-Token', googleToken);
+    }
+  }
+
+  if (
+    path.startsWith('/api/') &&
+    path !== '/api/auth/logout' &&
+    !headers.has('X-Firebase-Id-Token')
+  ) {
+    const firebaseToken = await getFreshFirebaseIdToken();
+    if (firebaseToken) {
+      headers.set('X-Firebase-Id-Token', firebaseToken);
     }
   }
 

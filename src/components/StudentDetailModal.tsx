@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Edit2,
+  KeyRound,
   MapPin,
   Phone,
   QrCode,
@@ -9,11 +10,16 @@ import {
   Trash2,
   Upload,
   User,
+  UserCheck,
+  UserPlus,
+  UserX,
   Users,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import type { GeneratedStudentCredentials, StudentAccountStatus } from '../types.ts';
 import { QrPassModal } from './QrPassModal.tsx';
+import { StudentCredentialsModal } from './StudentCredentialsModal.tsx';
 
 interface StudentDetailModalProps {
   studentId: number;
@@ -21,12 +27,16 @@ interface StudentDetailModalProps {
   onClose: () => void;
   onUpdated: () => void;
   onEdit?: (studentId: number) => void;
+  onCredentialsGenerated?: (credentials: GeneratedStudentCredentials) => void;
 }
 
 interface StudentDetailResponse {
   student: {
     id: number;
     studentCode: string;
+    userId?: number | null;
+    accountStatus?: StudentAccountStatus;
+    loginEmail?: string;
     fullName: string;
     rollNumber: string;
     className: string;
@@ -81,12 +91,22 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
   onClose,
   onUpdated,
   onEdit,
+  onCredentialsGenerated,
 }) => {
   const [data, setData] = useState<StudentDetailResponse | null>(null);
   const [photoSrc, setPhotoSrc] = useState<string | null>(null);
   const [showQrModal, setShowQrModal] = useState(false);
   const [loading, setLoading] = useState(true);
   const [verifyingContact, setVerifyingContact] = useState(false);
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [confirmAccountAction, setConfirmAccountAction] = useState<'reset' | 'deactivate' | null>(
+    null
+  );
+  const [provisionEmail, setProvisionEmail] = useState('');
+  const [accountNotice, setAccountNotice] = useState<string | null>(null);
+  const [localCredentials, setLocalCredentials] = useState<GeneratedStudentCredentials | null>(
+    null
+  );
   const [error, setError] = useState<string | null>(null);
 
   const load = async () => {
@@ -95,6 +115,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
     try {
       const detail = await apiRequest<StudentDetailResponse>(`/api/students/${studentId}`);
       setData(detail);
+      setProvisionEmail(detail.student.loginEmail || detail.student.email || '');
       if (detail.photoMeta) {
         try {
           const p = await apiRequest<{ imageData: string }>(`/api/students/${studentId}/photo`);
@@ -164,6 +185,83 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
       setError(err instanceof Error ? err.message : 'Failed to verify parent contact');
     } finally {
       setVerifyingContact(false);
+    }
+  };
+
+  const surfaceCredentials = (creds: GeneratedStudentCredentials) => {
+    if (onCredentialsGenerated) {
+      onCredentialsGenerated(creds);
+    } else {
+      setLocalCredentials(creds);
+    }
+  };
+
+  const handleCreateStudentAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAccountBusy(true);
+    setError(null);
+    setAccountNotice(null);
+    try {
+      const res = await apiRequest<{ credentials: GeneratedStudentCredentials }>(
+        `/api/students/${studentId}/account`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ email: provisionEmail.trim().toLowerCase() }),
+        }
+      );
+      surfaceCredentials(res.credentials);
+      setAccountNotice('Student login account created and linked.');
+      await load();
+      onUpdated();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to create student login account');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleResetStudentPassword = async () => {
+    setAccountBusy(true);
+    setConfirmAccountAction(null);
+    setError(null);
+    setAccountNotice(null);
+    try {
+      const res = await apiRequest<{ credentials: GeneratedStudentCredentials }>(
+        `/api/students/${studentId}/account/reset-password`,
+        { method: 'POST' }
+      );
+      surfaceCredentials(res.credentials);
+      setAccountNotice('Password reset. Older active sessions have been signed out.');
+      await load();
+      onUpdated();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to reset student password');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleToggleStudentAccountStatus = async (nextActive: boolean) => {
+    setAccountBusy(true);
+    setConfirmAccountAction(null);
+    setError(null);
+    setAccountNotice(null);
+    try {
+      await apiRequest(`/api/students/${studentId}/account/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: nextActive }),
+      });
+      setAccountNotice(
+        nextActive
+          ? 'Student login access has been activated.'
+          : 'Student login access has been deactivated. Attendance records remain preserved.'
+      );
+      await load();
+      onUpdated();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update student login status');
+    } finally {
+      setAccountBusy(false);
     }
   };
 
@@ -334,6 +432,147 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Student Login Account (Admin Management) */}
+            {isAdmin && (
+              <div className="p-3.5 rounded-2xl border border-[#E5ECF8] bg-[#F8FAFF]/60 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-display font-bold text-[#263247] flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-[#5B8DEF]" />
+                    <span>Student Login Account</span>
+                  </div>
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium ${
+                      data.student.accountStatus === 'active'
+                        ? 'bg-[#5B8DEF]/12 text-[#2E5EC4]'
+                        : data.student.accountStatus === 'deactivated'
+                          ? 'bg-[#EF6B6B]/12 text-[#B83232]'
+                          : 'bg-slate-100 text-[#64748B]'
+                    }`}
+                  >
+                    {data.student.accountStatus === 'active'
+                      ? 'Login Active'
+                      : data.student.accountStatus === 'deactivated'
+                        ? 'Login Deactivated'
+                        : 'No Login Account'}
+                  </span>
+                </div>
+
+                {accountNotice && (
+                  <div className="px-3 py-2 rounded-xl border border-[#55BFA5]/40 bg-[#55BFA5]/12 text-[11.5px] text-[#236B59]">
+                    {accountNotice}
+                  </div>
+                )}
+
+                {data.student.accountStatus === 'active' ||
+                data.student.accountStatus === 'deactivated' ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[#64748B]">Login ID (Gmail / Email)</div>
+                      <div className="text-[#263247] font-mono font-semibold truncate">
+                        {data.student.loginEmail || data.student.email || '—'}
+                      </div>
+                      <p className="text-[11px] text-[#64748B] mt-1">
+                        {data.student.accountStatus === 'deactivated'
+                          ? 'Sign-in is disabled. All attendance and academic records remain preserved.'
+                          : 'Passwords are stored securely using one-way hashing and shown only once when generated or reset.'}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {confirmAccountAction ? (
+                        <div className="inline-flex items-center gap-1.5 bg-white border border-[#DCE5F5] rounded-xl px-2.5 py-1.5">
+                          <span className="text-[11px] font-medium text-[#263247]">
+                            {confirmAccountAction === 'reset'
+                              ? 'Generate new password?'
+                              : 'Deactivate login?'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={accountBusy}
+                            onClick={() =>
+                              confirmAccountAction === 'reset'
+                                ? handleResetStudentPassword()
+                                : handleToggleStudentAccountStatus(false)
+                            }
+                            className="h-6 px-2 rounded-lg bg-[#5B8DEF] hover:bg-[#4A7CE0] text-white text-[11px] font-semibold disabled:opacity-50"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmAccountAction(null)}
+                            className="h-6 px-2 rounded-lg border border-[#DCE5F5] text-[11px] text-[#64748B]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={accountBusy}
+                            onClick={() => setConfirmAccountAction('reset')}
+                            className="h-8 px-3 rounded-xl border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] text-xs font-semibold text-[#263247] inline-flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <KeyRound className="w-3.5 h-3.5 text-[#5B8DEF]" />
+                            <span>Reset Password</span>
+                          </button>
+                          {data.student.accountStatus === 'active' ? (
+                            <button
+                              type="button"
+                              disabled={accountBusy}
+                              onClick={() => setConfirmAccountAction('deactivate')}
+                              className="h-8 px-3 rounded-xl border border-[#EF6B6B]/40 bg-white hover:bg-red-50 text-xs font-semibold text-[#D64B4B] inline-flex items-center gap-1.5 disabled:opacity-50"
+                            >
+                              <UserX className="w-3.5 h-3.5" />
+                              <span>Deactivate Login</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={accountBusy}
+                              onClick={() => handleToggleStudentAccountStatus(true)}
+                              className="h-8 px-3 rounded-xl border border-[#55BFA5]/50 bg-white hover:bg-[#55BFA5]/10 text-xs font-semibold text-[#2F846F] inline-flex items-center gap-1.5 disabled:opacity-50"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>Activate Login</span>
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={handleCreateStudentAccount}
+                    className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5"
+                  >
+                    <div className="flex-1 min-w-0">
+                      <label className="block text-[11px] text-[#64748B] mb-1">
+                        Student Gmail / Email (Login ID)
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={provisionEmail}
+                        onChange={(e) => setProvisionEmail(e.target.value)}
+                        placeholder="student@gmail.com"
+                        className="w-full h-8 px-2.5 text-xs border border-[#DCE5F5] rounded-xl bg-white focus:outline-none focus:border-[#5B8DEF]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={accountBusy}
+                      className="h-8 px-3.5 rounded-xl bg-[#5B8DEF] hover:bg-[#4A7CE0] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 shrink-0"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>{accountBusy ? 'Creating...' : 'Create Login Account'}</span>
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
 
             {/* Parent, Guardian & WhatsApp Details */}
             <div className="p-3.5 rounded-2xl border border-[#E5ECF8] bg-[#F8FAFF]/60 space-y-2.5 text-xs">
@@ -522,6 +761,13 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
           canManage={isAdmin}
           onClose={() => setShowQrModal(false)}
           onPassChanged={() => load()}
+        />
+      )}
+
+      {localCredentials && (
+        <StudentCredentialsModal
+          credentials={localCredentials}
+          onClose={() => setLocalCredentials(null)}
         />
       )}
     </div>

@@ -325,6 +325,10 @@ export const studentPhotos = sqliteTable(
       .unique(),
     mimeType: text('mime_type').notNull().default('image/jpeg'),
     imageData: text('image_data').notNull(),
+    storagePath: text('storage_path').notNull().default(''),
+    storageStatus: text('storage_status').notNull().default('pending_auth'),
+    sizeBytes: integer('size_bytes').notNull().default(0),
+    contentHash: text('content_hash').notNull().default(''),
     consentGiven: integer('consent_given', { mode: 'boolean' }).notNull().default(true),
     consentBy: text('consent_by').default(''),
     retentionDays: integer('retention_days').notNull().default(365),
@@ -458,6 +462,10 @@ export const photoVerificationRecords = sqliteTable(
       onDelete: 'set null',
     }),
     livePhotoData: text('live_photo_data').notNull(),
+    storagePath: text('storage_path').notNull().default(''),
+    storageStatus: text('storage_status').notNull().default('pending_auth'),
+    sizeBytes: integer('size_bytes').notNull().default(0),
+    contentHash: text('content_hash').notNull().default(''),
     verificationResult: text('verification_result').notNull(), // 'confirmed' | 'rejected'
     rejectionReason: text('rejection_reason').default(''),
     verifiedByUserId: integer('verified_by_user_id').references(() => userProfiles.id, {
@@ -688,18 +696,38 @@ export const smsSettings = sqliteTable('sms_settings', {
     .notNull()
     .unique(),
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(false),
-  gatewayProvider: text('gateway_provider').notNull().default('msg91'), // 'msg91' | 'fast2sms' | 'twilio' | 'custom_dlt_webhook'
-  senderId: text('sender_id').notNull().default('DTPILT'),
+  gatewayProvider: text('gateway_provider').notNull().default('android_sim'), // 'android_sim' | 'msg91' | 'fast2sms' | 'twilio' | 'custom_dlt_webhook'
+  senderId: text('sender_id').notNull().default('Personal SIM'),
   countryCode: text('country_code').notNull().default('+91'),
+  adminMobileNumber: text('admin_mobile_number').notNull().default(''),
+  parentNotificationsEnabled: integer('parent_notifications_enabled', { mode: 'boolean' })
+    .notNull()
+    .default(true),
+  adminNotificationsEnabled: integer('admin_notifications_enabled', { mode: 'boolean' })
+    .notNull()
+    .default(false),
+  androidGatewayConnectionMode: text('android_gateway_connection_mode')
+    .notNull()
+    .default('agent_polling'), // 'agent_polling' | 'http_push'
+  androidGatewayEndpointUrl: text('android_gateway_endpoint_url').notNull().default(''),
+  androidGatewayTokenHash: text('android_gateway_token_hash').notNull().default(''),
+  androidGatewayDeviceName: text('android_gateway_device_name').notNull().default(''),
+  androidGatewayLastSeenAt: integer('android_gateway_last_seen_at', { mode: 'timestamp' }),
+  androidGatewayLastError: text('android_gateway_last_error').notNull().default(''),
+  androidGatewayBattery: integer('android_gateway_battery'),
   dltEntityId: text('dlt_entity_id').default(''),
   dltCheckInTemplateId: text('dlt_check_in_template_id').default(''),
   dltCheckOutTemplateId: text('dlt_check_out_template_id').default(''),
   checkInMessageTemplate: text('check_in_message_template')
     .notNull()
-    .default('Dear Parent, Your child {{student_name}} has successfully checked in at {{time}}. Thank you.'),
+    .default(
+      'Dear Parent, your child {student_name} of Class {class} has checked in at {time} on {date}. - School Administration'
+    ),
   checkOutMessageTemplate: text('check_out_message_template')
     .notNull()
-    .default('Dear Parent, Your child {{student_name}} has successfully checked out at {{time}}. Thank you.'),
+    .default(
+      'Dear Parent, your child {student_name} of Class {class} has checked out at {time} on {date}. - School Administration'
+    ),
   updatedByUserId: integer('updated_by_user_id').references(() => userProfiles.id, {
     onDelete: 'set null',
   }),
@@ -715,25 +743,26 @@ export const smsNotifications = sqliteTable(
     organizationId: integer('organization_id')
       .references(() => organizations.id, { onDelete: 'cascade' })
       .notNull(),
-    studentId: integer('student_id')
-      .references(() => students.id, { onDelete: 'cascade' })
-      .notNull(),
-    attendanceRecordId: integer('attendance_record_id')
-      .references(() => attendanceRecords.id, { onDelete: 'cascade' })
-      .notNull(),
+    studentId: integer('student_id').references(() => students.id, { onDelete: 'cascade' }),
+    attendanceRecordId: integer('attendance_record_id').references(
+      () => attendanceRecords.id,
+      { onDelete: 'cascade' }
+    ),
     attendanceDate: text('attendance_date').notNull(), // YYYY-MM-DD
-    eventType: text('event_type').notNull(), // 'check_in' | 'check_out'
+    eventType: text('event_type').notNull(), // 'check_in' | 'check_out' | 'test'
+    recipientType: text('recipient_type').notNull().default('parent'), // 'parent' | 'admin'
     idempotencyKey: text('idempotency_key').notNull(),
     recipientPhone: text('recipient_phone').notNull().default(''),
     senderIdentity: text('sender_identity').notNull().default(''),
     messageBody: text('message_body').notNull().default(''),
-    gatewayProvider: text('gateway_provider').notNull().default('msg91'),
+    gatewayProvider: text('gateway_provider').notNull().default('android_sim'),
     dltTemplateId: text('dlt_template_id').default(''),
-    status: text('status').notNull().default('pending'), // 'pending' | 'sent' | 'delivered' | 'failed'
+    status: text('status').notNull().default('pending'), // 'pending' | 'sending' | 'sent' | 'delivered' | 'failed'
     providerMessageId: text('provider_message_id').default(''),
     providerResponse: text('provider_response').default(''),
     errorMessage: text('error_message').default(''),
     attemptCount: integer('attempt_count').notNull().default(1),
+    claimedAt: integer('claimed_at', { mode: 'timestamp' }),
     eventTimestamp: integer('event_timestamp', { mode: 'timestamp' })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -748,18 +777,24 @@ export const smsNotifications = sqliteTable(
   },
   (table) => [
     uniqueIndex('sms_notif_idempotency_idx').on(table.idempotencyKey),
-    uniqueIndex('sms_notif_record_event_idx').on(table.attendanceRecordId, table.eventType),
+    uniqueIndex('sms_notif_record_event_idx').on(
+      table.attendanceRecordId,
+      table.eventType,
+      table.recipientType
+    ),
     uniqueIndex('sms_notif_student_date_event_idx').on(
       table.organizationId,
       table.studentId,
       table.attendanceDate,
-      table.eventType
+      table.eventType,
+      table.recipientType
     ),
     index('sms_notif_org_event_created_idx').on(
       table.organizationId,
       table.eventType,
       table.createdAt
     ),
+    index('sms_notif_org_status_idx').on(table.organizationId, table.status, table.createdAt),
   ]
 );
 

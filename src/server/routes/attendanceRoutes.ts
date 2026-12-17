@@ -7,6 +7,7 @@ import {
   classes,
   divisions,
   manualIdVerifications,
+  organizations,
   photoVerificationRecords,
   studentPhotos,
   studentQrPasses,
@@ -25,6 +26,10 @@ import {
   logActivity,
   todayIsoDate,
 } from '../helpers.ts';
+import {
+  type FirebaseRequest,
+  resolvePhotoFromStorageIfMissing,
+} from '../firebase/firestoreSync.ts';
 import { sensitiveMutationLimiter } from '../security/rateLimiter.ts';
 import {
   parseEnum,
@@ -107,6 +112,7 @@ router.get('/', async (req: AuthRequest, res) => {
           fullName: students.fullName,
           rollNumber: students.rollNumber,
           studentCode: students.studentCode,
+          email: students.email,
           classId: students.classId,
           className: classes.name,
           divisionId: students.divisionId,
@@ -115,17 +121,40 @@ router.get('/', async (req: AuthRequest, res) => {
         .from(students)
         .innerJoin(classes, eq(students.classId, classes.id))
         .innerJoin(divisions, eq(students.divisionId, divisions.id))
-        .where(eq(students.id, authUser.studentId))
+        .where(
+          and(
+            eq(students.id, authUser.studentId),
+            eq(students.organizationId, authUser.organizationId)
+          )
+        )
         .limit(1);
 
-      const history = await db
-        .select()
-        .from(attendanceRecords)
-        .where(eq(attendanceRecords.studentId, authUser.studentId))
-        .orderBy(desc(attendanceRecords.attendanceDate))
-        .limit(60);
+      if (!stu) {
+        return res.json({ student: null, records: [] });
+      }
 
-      return res.json({ student: stu || null, records: history });
+      const [org] = await db
+        .select({ settings: organizations.settings })
+        .from(organizations)
+        .where(eq(organizations.id, authUser.organizationId))
+        .limit(1);
+
+      const history =
+        org?.settings?.allowStudentHistory === false
+          ? []
+          : await db
+              .select()
+              .from(attendanceRecords)
+              .where(
+                and(
+                  eq(attendanceRecords.studentId, stu.id),
+                  eq(attendanceRecords.organizationId, authUser.organizationId)
+                )
+              )
+              .orderBy(desc(attendanceRecords.attendanceDate))
+              .limit(60);
+
+      return res.json({ student: stu, records: history });
     }
 
     if (!req.query.classId || !req.query.divisionId) {
@@ -200,12 +229,30 @@ router.get('/', async (req: AuthRequest, res) => {
 
       const photos = await db
         .select({
+          id: studentPhotos.id,
           studentId: studentPhotos.studentId,
           imageData: studentPhotos.imageData,
+          mimeType: studentPhotos.mimeType,
+          storagePath: studentPhotos.storagePath,
+          storageStatus: studentPhotos.storageStatus,
         })
         .from(studentPhotos)
         .where(inArray(studentPhotos.studentId, studentIds));
-      for (const p of photos) photoMap.set(p.studentId, p.imageData);
+      for (const p of photos) {
+        let img = p.imageData;
+        if (!img && p.storagePath && p.storageStatus === 'uploaded') {
+          const resolved = await resolvePhotoFromStorageIfMissing(
+            req as FirebaseRequest,
+            'student_photos',
+            p.id,
+            p.imageData,
+            p.storagePath,
+            p.mimeType
+          );
+          if (resolved) img = resolved;
+        }
+        if (img) photoMap.set(p.studentId, img);
+      }
 
       const passes = await db
         .select({
@@ -826,6 +873,18 @@ router.post('/qr/verify', requireRole('admin', 'teacher'), sensitiveMutationLimi
       .where(eq(studentPhotos.studentId, stu.id))
       .limit(1);
 
+    const resolvedRegisteredPhoto =
+      photo && !photo.imageData && photo.storagePath && photo.storageStatus === 'uploaded'
+        ? (await resolvePhotoFromStorageIfMissing(
+            req as FirebaseRequest,
+            'student_photos',
+            photo.id,
+            photo.imageData,
+            photo.storagePath,
+            photo.mimeType
+          )) ?? photo.imageData
+        : photo?.imageData ?? null;
+
     if (existingAttendance && existingAttendance.status === 'present' && !existingAttendance.checkOutTime) {
       await logActivity({
         organizationId: authUser.organizationId,
@@ -846,8 +905,8 @@ router.post('/qr/verify', requireRole('admin', 'teacher'), sensitiveMutationLimi
         attendanceDate: dateParam,
         checkInTime: existingAttendance.checkInTime,
         student: stu,
-        hasRegisteredPhoto: Boolean(photo),
-        registeredPhotoData: photo ? photo.imageData : null,
+        hasRegisteredPhoto: Boolean(photo && resolvedRegisteredPhoto),
+        registeredPhotoData: resolvedRegisteredPhoto,
       });
     }
 
@@ -870,8 +929,8 @@ router.post('/qr/verify', requireRole('admin', 'teacher'), sensitiveMutationLimi
       qrToken: rawToken,
       attendanceDate: dateParam,
       student: stu,
-      hasRegisteredPhoto: Boolean(photo),
-      registeredPhotoData: photo ? photo.imageData : null,
+      hasRegisteredPhoto: Boolean(photo && resolvedRegisteredPhoto),
+      registeredPhotoData: resolvedRegisteredPhoto,
     });
   } catch (err) {
     if (err instanceof ValidationError) {

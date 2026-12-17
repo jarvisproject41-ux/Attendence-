@@ -23,7 +23,13 @@ export type SecurityEventType =
   | 'rbac_denied'
   | 'csrf_blocked'
   | 'unauthorized_token'
-  | 'https_rejected';
+  | 'https_rejected'
+  | 'student_account_created'
+  | 'student_password_reset'
+  | 'student_account_activated'
+  | 'student_account_deactivated'
+  | 'teacher_account_created'
+  | 'teacher_password_reset';
 
 export function getClientIp(req: Request): string {
   const forwarded = req.headers['x-forwarded-for'];

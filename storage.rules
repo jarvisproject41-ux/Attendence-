@@ -1,0 +1,57 @@
+rules_version = '2';
+
+// Hardened Firebase Storage rules for DataPilot student portraits and live verification captures.
+// NOTE: Publish these rules in Firebase Console -> Storage -> Rules after enabling Firebase Storage.
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isVerified() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0
+        && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'aritrapatra7278@gmail.com';
+    }
+
+    function isValidNumericId(id) {
+      return id.matches('^[1-9][0-9]{0,15}$');
+    }
+
+    function isAllowedImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('^image/(jpeg|png|webp|svg\\+xml)$');
+    }
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Student profile photos
+    match /organizations/{orgId}/students/{studentId}/{fileName} {
+      allow read: if isVerified() && isValidNumericId(orgId) && isValidNumericId(studentId);
+      allow write: if isBootstrappedAdmin()
+        && isValidNumericId(orgId)
+        && isValidNumericId(studentId)
+        && fileName.matches('^photo_[a-zA-Z0-9_\\-]+\\.(jpg|jpeg|png|webp|svg)$')
+        && isAllowedImage();
+      allow delete: if isBootstrappedAdmin() && isValidNumericId(orgId) && isValidNumericId(studentId);
+    }
+
+    // Live QR attendance photo verification captures
+    match /organizations/{orgId}/verifications/{verifId}/{fileName} {
+      allow read: if isVerified() && isValidNumericId(orgId) && isValidNumericId(verifId);
+      allow write: if isVerified()
+        && isValidNumericId(orgId)
+        && isValidNumericId(verifId)
+        && fileName.matches('^live_[a-zA-Z0-9_\\-]+\\.(jpg|jpeg|png|webp)$')
+        && isAllowedImage();
+      allow delete: if isBootstrappedAdmin() && isValidNumericId(orgId) && isValidNumericId(verifId);
+    }
+  }
+}

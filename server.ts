@@ -18,6 +18,7 @@ import {
   httpsEnforcementMiddleware,
   securityHeadersMiddleware,
 } from './src/server/security/headers.ts';
+import { firebaseSyncMiddleware } from './src/server/firebase/firestoreSync.ts';
 import { globalApiLimiter } from './src/server/security/rateLimiter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -52,6 +53,7 @@ async function startServer() {
 
   app.use('/api', globalApiLimiter);
   app.use('/api', apiOriginProtectionMiddleware);
+  app.use('/api', firebaseSyncMiddleware);
 
   app.use('/api/auth', authRoutes);
   app.use('/api/classes', classRoutes);

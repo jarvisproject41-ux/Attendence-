@@ -4,18 +4,29 @@ import {
   Edit2,
   Eye,
   GraduationCap,
+  KeyRound,
   Plus,
   QrCode,
   Search,
   Trash2,
   Upload,
   User,
+  UserCheck,
+  UserPlus,
+  UserX,
+  X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { downloadCsv } from '../lib/exportUtils.ts';
-import type { AuthUser, ClassItem, StudentItem } from '../types.ts';
+import type {
+  AuthUser,
+  ClassItem,
+  GeneratedStudentCredentials,
+  StudentItem,
+} from '../types.ts';
 import { CsvImportModal } from './CsvImportModal.tsx';
 import { QrPassModal } from './QrPassModal.tsx';
+import { StudentCredentialsModal } from './StudentCredentialsModal.tsx';
 import { StudentDetailModal } from './StudentDetailModal.tsx';
 import { StudentFormModal } from './StudentFormModal.tsx';
 
@@ -44,6 +55,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [editStudent, setEditStudent] = useState<StudentItem | null>(null);
   const [detailStudentId, setDetailStudentId] = useState<number | null>(null);
   const [showCsvModal, setShowCsvModal] = useState(false);
+  const [generatedCredentials, setGeneratedCredentials] =
+    useState<GeneratedStudentCredentials | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [accountBusyId, setAccountBusyId] = useState<number | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    studentId: number;
+    type: 'reset' | 'deactivate';
+  } | null>(null);
+  const [createAccountStudent, setCreateAccountStudent] = useState<StudentItem | null>(null);
+  const [createAccountEmail, setCreateAccountEmail] = useState('');
+  const [createAccountError, setCreateAccountError] = useState<string | null>(null);
+  const [createAccountBusy, setCreateAccountBusy] = useState(false);
   const [qrStudent, setQrStudent] = useState<{
     student: StudentItem;
     tokenValue: string;
@@ -96,12 +119,87 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   };
 
   const handleDelete = async (stu: StudentItem) => {
+    setError(null);
+    setStatusNotice(null);
     try {
       await apiRequest(`/api/students/${stu.id}`, { method: 'DELETE' });
       await loadStudents();
       onRefreshClasses();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to delete student');
+    }
+  };
+
+  const handleResetPassword = async (stu: StudentItem) => {
+    setAccountBusyId(stu.id);
+    setConfirmAction(null);
+    setError(null);
+    setStatusNotice(null);
+    try {
+      const res = await apiRequest<{ credentials: GeneratedStudentCredentials }>(
+        `/api/students/${stu.id}/account/reset-password`,
+        { method: 'POST' }
+      );
+      setGeneratedCredentials(res.credentials);
+      setStatusNotice(`Password reset for ${stu.fullName}. Previous active sessions were signed out.`);
+      await loadStudents();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to reset student password');
+    } finally {
+      setAccountBusyId(null);
+    }
+  };
+
+  const handleToggleAccountStatus = async (stu: StudentItem, nextActive: boolean) => {
+    setAccountBusyId(stu.id);
+    setConfirmAction(null);
+    setError(null);
+    setStatusNotice(null);
+    try {
+      await apiRequest(`/api/students/${stu.id}/account/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: nextActive }),
+      });
+      setStatusNotice(
+        nextActive
+          ? `Login access activated for ${stu.fullName}.`
+          : `Login access deactivated for ${stu.fullName}. Attendance and academic records are preserved.`
+      );
+      await loadStudents();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update student login status');
+    } finally {
+      setAccountBusyId(null);
+    }
+  };
+
+  const handleCreateAccountSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!createAccountStudent) return;
+    setCreateAccountBusy(true);
+    setCreateAccountError(null);
+    setError(null);
+    setStatusNotice(null);
+    try {
+      const res = await apiRequest<{ credentials: GeneratedStudentCredentials }>(
+        `/api/students/${createAccountStudent.id}/account`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ email: createAccountEmail.trim().toLowerCase() }),
+        }
+      );
+      const studentName = createAccountStudent.fullName;
+      setCreateAccountStudent(null);
+      setCreateAccountEmail('');
+      setGeneratedCredentials(res.credentials);
+      setStatusNotice(`Student login account created for ${studentName}.`);
+      await loadStudents();
+    } catch (err: unknown) {
+      setCreateAccountError(
+        err instanceof Error ? err.message : 'Failed to create student login account'
+      );
+    } finally {
+      setCreateAccountBusy(false);
     }
   };
 
@@ -219,6 +317,20 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       {error && (
         <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
           {error}
+        </div>
+      )}
+
+      {statusNotice && (
+        <div className="p-3 rounded-xl bg-[#55BFA5]/12 border border-[#55BFA5]/40 text-xs text-[#236B59] flex items-center justify-between gap-2">
+          <span>{statusNotice}</span>
+          <button
+            type="button"
+            onClick={() => setStatusNotice(null)}
+            className="p-0.5 rounded-md text-[#236B59] hover:bg-[#55BFA5]/20"
+            aria-label="Dismiss notice"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -343,6 +455,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                             {stu.studentCode}
                             {stu.gender ? ` · ${stu.gender}` : ''}
                           </div>
+                          {(stu.loginEmail || stu.email) && (
+                            <div className="text-[10.5px] text-[#64748B] truncate max-w-[200px]">
+                              {stu.loginEmail || stu.email}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </td>
@@ -376,61 +493,160 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       )}
                     </td>
                     <td className="px-4 py-2.5 whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium ${
-                          stu.isActive
-                            ? 'bg-[#55BFA5]/15 text-[#2F846F]'
-                            : 'bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        {stu.isActive ? 'Active' : 'Inactive'}
-                      </span>
+                      <div className="flex flex-col items-start gap-1">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium ${
+                            stu.isActive
+                              ? 'bg-[#55BFA5]/15 text-[#2F846F]'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {stu.isActive ? 'Active' : 'Inactive'}
+                        </span>
+                        {isAdmin && (
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium ${
+                              stu.accountStatus === 'active'
+                                ? 'bg-[#5B8DEF]/12 text-[#2E5EC4]'
+                                : stu.accountStatus === 'deactivated'
+                                  ? 'bg-[#EF6B6B]/12 text-[#B83232]'
+                                  : 'bg-slate-100 text-[#64748B]'
+                            }`}
+                          >
+                            {stu.accountStatus === 'active'
+                              ? 'Login: Active'
+                              : stu.accountStatus === 'deactivated'
+                                ? 'Login: Disabled'
+                                : 'No Login'}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-2.5 capitalize font-mono text-[#64748B]">
                       {stu.qrPassStatus}
                     </td>
                     <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setDetailStudentId(stu.id)}
-                          title="View full profile"
-                          className="p-1.5 rounded-lg text-[#64748B] hover:text-[#263247] hover:bg-[#EEF3FE]"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenQr(stu)}
-                          title="View QR Pass"
-                          className="p-1.5 rounded-lg text-[#5B8DEF] hover:bg-[#5B8DEF]/10"
-                        >
-                          <QrCode className="w-3.5 h-3.5" />
-                        </button>
-                        {isAdmin && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditStudent(stu);
-                                setShowForm(true);
-                              }}
-                              title="Edit student"
-                              className="p-1.5 rounded-lg text-[#64748B] hover:text-[#5B8DEF] hover:bg-[#5B8DEF]/10"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(stu)}
-                              title="Delete student"
-                              className="p-1.5 rounded-lg text-[#94A3B8] hover:text-[#D64B4B] hover:bg-red-50"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </>
-                        )}
-                      </div>
+                      {isAdmin && confirmAction?.studentId === stu.id ? (
+                        <div className="inline-flex items-center gap-1 bg-[#F8FAFF] border border-[#DCE5F5] rounded-lg px-2 py-1">
+                          <span className="text-[10.5px] font-medium text-[#263247] mr-0.5">
+                            {confirmAction.type === 'reset' ? 'Reset password?' : 'Disable login?'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={accountBusyId === stu.id}
+                            onClick={() =>
+                              confirmAction.type === 'reset'
+                                ? handleResetPassword(stu)
+                                : handleToggleAccountStatus(stu, false)
+                            }
+                            className="px-1.5 py-0.5 rounded bg-[#5B8DEF] hover:bg-[#4A7CE0] text-white text-[10.5px] font-semibold disabled:opacity-50"
+                          >
+                            Yes
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmAction(null)}
+                            className="px-1.5 py-0.5 rounded border border-[#DCE5F5] bg-white text-[10.5px] text-[#64748B] hover:text-[#263247]"
+                          >
+                            No
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setDetailStudentId(stu.id)}
+                            title="View full profile"
+                            className="p-1.5 rounded-lg text-[#64748B] hover:text-[#263247] hover:bg-[#EEF3FE]"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenQr(stu)}
+                            title="View QR Pass"
+                            className="p-1.5 rounded-lg text-[#5B8DEF] hover:bg-[#5B8DEF]/10"
+                          >
+                            <QrCode className="w-3.5 h-3.5" />
+                          </button>
+                          {isAdmin && (
+                            <>
+                              {stu.accountStatus === 'active' ||
+                              stu.accountStatus === 'deactivated' ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={accountBusyId === stu.id}
+                                    onClick={() =>
+                                      setConfirmAction({ studentId: stu.id, type: 'reset' })
+                                    }
+                                    title="Reset student password"
+                                    className="p-1.5 rounded-lg text-[#64748B] hover:text-[#5B8DEF] hover:bg-[#5B8DEF]/10 disabled:opacity-40"
+                                  >
+                                    <KeyRound className="w-3.5 h-3.5" />
+                                  </button>
+                                  {stu.accountStatus === 'active' ? (
+                                    <button
+                                      type="button"
+                                      disabled={accountBusyId === stu.id}
+                                      onClick={() =>
+                                        setConfirmAction({ studentId: stu.id, type: 'deactivate' })
+                                      }
+                                      title="Deactivate student login"
+                                      className="p-1.5 rounded-lg text-[#64748B] hover:text-[#D64B4B] hover:bg-red-50 disabled:opacity-40"
+                                    >
+                                      <UserX className="w-3.5 h-3.5" />
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={accountBusyId === stu.id}
+                                      onClick={() => handleToggleAccountStatus(stu, true)}
+                                      title="Activate student login"
+                                      className="p-1.5 rounded-lg text-[#379E85] hover:bg-[#55BFA5]/15 disabled:opacity-40"
+                                    >
+                                      <UserCheck className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={accountBusyId === stu.id}
+                                  onClick={() => {
+                                    setCreateAccountStudent(stu);
+                                    setCreateAccountEmail(stu.email || '');
+                                    setCreateAccountError(null);
+                                  }}
+                                  title="Create student login account"
+                                  className="p-1.5 rounded-lg text-[#379E85] hover:bg-[#55BFA5]/15 disabled:opacity-40"
+                                >
+                                  <UserPlus className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditStudent(stu);
+                                  setShowForm(true);
+                                }}
+                                title="Edit student"
+                                className="p-1.5 rounded-lg text-[#64748B] hover:text-[#5B8DEF] hover:bg-[#5B8DEF]/10"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(stu)}
+                                title="Delete student"
+                                className="p-1.5 rounded-lg text-[#94A3B8] hover:text-[#D64B4B] hover:bg-red-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -451,9 +667,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           classes={classes}
           editStudent={editStudent}
           onClose={() => setShowForm(false)}
-          onSaved={() => {
+          onSaved={(credentials) => {
             loadStudents();
             onRefreshClasses();
+            if (credentials) {
+              setGeneratedCredentials(credentials);
+            }
           }}
         />
       )}
@@ -467,6 +686,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             loadStudents();
             onRefreshClasses();
           }}
+          onCredentialsGenerated={(credentials) => setGeneratedCredentials(credentials)}
           onEdit={(stuId) => {
             const found = students.find((item) => item.id === stuId);
             if (found) {
@@ -475,6 +695,74 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               setShowForm(true);
             }
           }}
+        />
+      )}
+
+      {createAccountStudent && (
+        <div className="fixed inset-0 z-50 bg-[#263247]/40 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="dp-card w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between pb-2.5 border-b border-[#EDF2FC]">
+              <h3 className="font-display text-sm font-bold text-[#263247]">
+                Create Student Login Account
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCreateAccountStudent(null)}
+                className="p-1 rounded-lg text-[#94A3B8] hover:text-[#263247] hover:bg-[#F8FAFF]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#64748B] leading-relaxed">
+              Generate a unique student login for{' '}
+              <strong className="text-[#263247]">{createAccountStudent.fullName}</strong> (Roll{' '}
+              {createAccountStudent.rollNumber}). A strong random password will be created
+              automatically and shown once.
+            </p>
+            {createAccountError && (
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                {createAccountError}
+              </div>
+            )}
+            <form onSubmit={handleCreateAccountSubmit} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-[#263247] mb-1">
+                  Student Gmail / Email (Login ID) *
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={createAccountEmail}
+                  onChange={(e) => setCreateAccountEmail(e.target.value)}
+                  placeholder="student@gmail.com"
+                  className="w-full h-9 px-3 text-xs border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCreateAccountStudent(null)}
+                  className="h-9 px-3 rounded-xl border border-[#DCE5F5] text-xs font-medium text-[#263247] hover:bg-[#F8FAFF]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={createAccountBusy}
+                  className="h-9 px-4 rounded-xl bg-[#5B8DEF] hover:bg-[#4A7CE0] text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {createAccountBusy ? 'Creating...' : 'Generate Account'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {generatedCredentials && (
+        <StudentCredentialsModal
+          credentials={generatedCredentials}
+          onClose={() => setGeneratedCredentials(null)}
         />
       )}
 

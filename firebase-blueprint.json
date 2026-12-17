@@ -1,0 +1,790 @@
+{
+  "entities": {
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Trusted admin allowlist keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "organizationId": { "type": "integer" },
+        "userId": { "type": "integer" },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "organizationId", "userId", "grantedBy", "createdAt", "updatedAt"]
+    },
+    "MemberDirectoryEntry": {
+      "title": "MemberDirectoryEntry",
+      "description": "O(1) RBAC lookup mapping Firebase Auth UID (or legacy user UID) to organization role and scope.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "integer" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "organizationId": { "type": "integer" },
+        "role": { "type": "string", "enum": ["admin", "teacher", "student"], "maxLength": 16 },
+        "status": { "type": "string", "enum": ["active", "inactive", "suspended"], "maxLength": 16 },
+        "teacherId": { "type": "integer" },
+        "studentId": { "type": "integer" },
+        "assignedClassIds": { "type": "array" },
+        "assignedDivisionIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userId", "email", "organizationId", "role", "status", "assignedClassIds", "assignedDivisionIds", "createdAt", "updatedAt"]
+    },
+    "SystemMeta": {
+      "title": "SystemMeta",
+      "description": "Internal migration and synchronization metadata.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "migratedAtMs": { "type": "integer" },
+        "migratedByUid": { "type": "string", "maxLength": 128 },
+        "migratedByEmail": { "type": "string", "maxLength": 254 },
+        "totalMigrated": { "type": "integer" },
+        "schemaVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "schemaVersion", "createdAt", "updatedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "School or institution workspace profile and attendance policies.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "academicYear": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "settings": { "type": "object" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "academicYear", "settings", "sourceCreatedAtMs", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Non-secret user account profile (password hashes are strictly isolated in credentials subcollection).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "teacher", "student"], "maxLength": 16 },
+        "tokenVersion": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "email", "fullName", "role", "tokenVersion", "isActive", "isDemo", "sourceCreatedAtMs", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "UserCredential": {
+      "title": "UserCredential",
+      "description": "Strictly admin-isolated authentication verifier record (salted scrypt hashes only, never plaintext passwords).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "integer" },
+        "passwordHash": { "type": "string", "maxLength": 256 },
+        "passwordSalt": { "type": "string", "maxLength": 128 },
+        "resetTokenHash": { "type": "string", "maxLength": 256 },
+        "resetTokenExpiresAtMs": { "type": "integer" },
+        "passkeyCredentials": { "type": "array" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "passkeyCredentials", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "OrganizationMember": {
+      "title": "OrganizationMember",
+      "description": "Membership record linking a user profile to an organization.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "userId": { "type": "integer" },
+        "role": { "type": "string", "enum": ["admin", "teacher", "student"], "maxLength": 16 },
+        "status": { "type": "string", "enum": ["active", "inactive", "suspended"], "maxLength": 16 },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "userId", "role", "status", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "Academic class/grade inside an organization.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "academicYear": { "type": "string", "maxLength": 40 },
+        "capacity": { "type": "integer" },
+        "description": { "type": "string", "maxLength": 500 },
+        "isDemo": { "type": "boolean" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "academicYear", "capacity", "description", "isDemo", "sourceCreatedAtMs", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "Division": {
+      "title": "Division",
+      "description": "Section or division belonging to a class.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "classId": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "capacity": { "type": "integer" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "classId", "name", "capacity", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Academic subject configured by the school.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "code": { "type": "string", "maxLength": 40 },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "code", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "Teacher": {
+      "title": "Teacher",
+      "description": "Faculty profile and attendance/verification permission flags.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "userId": { "type": "integer" },
+        "teacherCode": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "subjectsList": { "type": "array" },
+        "canMarkAttendance": { "type": "boolean" },
+        "canScanQr": { "type": "boolean" },
+        "canManualVerify": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "teacherCode", "fullName", "email", "phone", "subjectsList", "canMarkAttendance", "canScanQr", "canManualVerify", "isActive", "isDemo", "sourceCreatedAtMs", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "TeacherAssignment": {
+      "title": "TeacherAssignment",
+      "description": "Assignment of a teacher to a class, optional division, and subject.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "teacherId": { "type": "integer" },
+        "classId": { "type": "integer" },
+        "divisionId": { "type": "integer" },
+        "subjectId": { "type": "integer" },
+        "subjectName": { "type": "string", "maxLength": 120 },
+        "isClassTeacher": { "type": "boolean" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "teacherId", "classId", "subjectName", "isClassTeacher", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "ClassSchedule": {
+      "title": "ClassSchedule",
+      "description": "Timetable slot for a class/division.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "classId": { "type": "integer" },
+        "divisionId": { "type": "integer" },
+        "subjectId": { "type": "integer" },
+        "subjectName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "teacherId": { "type": "integer" },
+        "weekday": { "type": "integer" },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "endTime": { "type": "string", "maxLength": 10 },
+        "roomNumber": { "type": "string", "maxLength": 40 },
+        "isDemo": { "type": "boolean" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "classId", "divisionId", "subjectName", "teacherId", "weekday", "startTime", "endTime", "roomNumber", "isDemo", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Complete student profile and parent/guardian contact information.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "studentCode": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "userId": { "type": "integer" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "rollNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "classId": { "type": "integer" },
+        "divisionId": { "type": "integer" },
+        "email": { "type": "string", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "fatherName": { "type": "string", "maxLength": 160 },
+        "motherName": { "type": "string", "maxLength": 160 },
+        "guardianName": { "type": "string", "maxLength": 160 },
+        "guardianContact": { "type": "string", "maxLength": 40 },
+        "alternateMobile": { "type": "string", "maxLength": 40 },
+        "whatsappNumber": { "type": "string", "maxLength": 40 },
+        "emergencyContact": { "type": "string", "maxLength": 40 },
+        "gender": { "type": "string", "maxLength": 40 },
+        "bloodGroup": { "type": "string", "maxLength": 16 },
+        "admissionDate": { "type": "string", "maxLength": 20 },
+        "address": { "type": "string", "maxLength": 500 },
+        "city": { "type": "string", "maxLength": 100 },
+        "state": { "type": "string", "maxLength": 100 },
+        "pinCode": { "type": "string", "maxLength": 20 },
+        "dateOfBirth": { "type": "string", "maxLength": 20 },
+        "admissionNumber": { "type": "string", "maxLength": 60 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "photoConsent": { "type": "boolean" },
+        "photoConsentAtMs": { "type": "integer" },
+        "isSampleRecord": { "type": "boolean" },
+        "contactVerified": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "studentCode", "fullName", "rollNumber", "classId", "divisionId", "email", "phone", "fatherName", "motherName", "guardianName", "guardianContact", "alternateMobile", "whatsappNumber", "emergencyContact", "gender", "bloodGroup", "admissionDate", "address", "city", "state", "pinCode", "dateOfBirth", "admissionNumber", "notes", "photoConsent", "isSampleRecord", "contactVerified", "isDemo", "isActive", "sourceCreatedAtMs", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "StudentPhoto": {
+      "title": "StudentPhoto",
+      "description": "Metadata and Firebase Storage reference for a student profile photo (no raw binary blobs in Firestore).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "studentId": { "type": "integer" },
+        "mimeType": { "type": "string", "maxLength": 60 },
+        "storagePath": { "type": "string", "maxLength": 512 },
+        "storageBucket": { "type": "string", "maxLength": 160 },
+        "storageStatus": { "type": "string", "enum": ["uploaded", "pending_bucket", "pending_auth"], "maxLength": 32 },
+        "sizeBytes": { "type": "integer" },
+        "contentHash": { "type": "string", "maxLength": 128 },
+        "consentGiven": { "type": "boolean" },
+        "consentBy": { "type": "string", "maxLength": 160 },
+        "retentionDays": { "type": "integer" },
+        "capturedByUserId": { "type": "integer" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "studentId", "mimeType", "storagePath", "storageBucket", "storageStatus", "sizeBytes", "contentHash", "consentGiven", "consentBy", "retentionDays", "sourceCreatedAtMs", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "StudentQrPass": {
+      "title": "StudentQrPass",
+      "description": "Issued QR pass for a student.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "studentId": { "type": "integer" },
+        "tokenHash": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tokenValue": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "revoked"], "maxLength": 16 },
+        "issuedAtMs": { "type": "integer" },
+        "revokedAtMs": { "type": "integer" },
+        "lastScannedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "studentId", "tokenHash", "tokenValue", "status", "issuedAtMs", "createdAt", "updatedAt"]
+    },
+    "AttendanceSession": {
+      "title": "AttendanceSession",
+      "description": "Daily attendance session for a class and division.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "classId": { "type": "integer" },
+        "divisionId": { "type": "integer" },
+        "attendanceDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "qrSessionToken": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "createdByUserId": { "type": "integer" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "classId", "divisionId", "attendanceDate", "qrSessionToken", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Individual student daily attendance record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "sessionId": { "type": "integer" },
+        "studentId": { "type": "integer" },
+        "classId": { "type": "integer" },
+        "divisionId": { "type": "integer" },
+        "attendanceDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["present", "absent", "not_checked_in"], "maxLength": 24 },
+        "checkInTimeMs": { "type": "integer" },
+        "checkOutTimeMs": { "type": "integer" },
+        "checkOutMethod": { "type": "string", "maxLength": 64 },
+        "checkOutByUserId": { "type": "integer" },
+        "verificationMethod": { "type": "string", "maxLength": 64 },
+        "verificationStatus": { "type": "string", "maxLength": 32 },
+        "markedByUserId": { "type": "integer" },
+        "teacherId": { "type": "integer" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "isDemo": { "type": "boolean" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "sessionId", "studentId", "classId", "divisionId", "attendanceDate", "status", "checkOutMethod", "verificationMethod", "verificationStatus", "notes", "isDemo", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "PhotoVerificationRecord": {
+      "title": "PhotoVerificationRecord",
+      "description": "Audit log and Firebase Storage reference for live photo verification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "studentId": { "type": "integer" },
+        "attendanceDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "qrPassId": { "type": "integer" },
+        "storagePath": { "type": "string", "maxLength": 512 },
+        "storageBucket": { "type": "string", "maxLength": 160 },
+        "storageStatus": { "type": "string", "enum": ["uploaded", "pending_bucket", "pending_auth"], "maxLength": 32 },
+        "sizeBytes": { "type": "integer" },
+        "contentHash": { "type": "string", "maxLength": 128 },
+        "verificationResult": { "type": "string", "enum": ["confirmed", "rejected"], "maxLength": 24 },
+        "rejectionReason": { "type": "string", "maxLength": 500 },
+        "verifiedByUserId": { "type": "integer" },
+        "teacherId": { "type": "integer" },
+        "verifiedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "studentId", "attendanceDate", "storagePath", "storageBucket", "storageStatus", "sizeBytes", "contentHash", "verificationResult", "rejectionReason", "verifiedAtMs", "createdAt", "updatedAt"]
+    },
+    "ManualIdVerification": {
+      "title": "ManualIdVerification",
+      "description": "Manual ID card verification log when QR/photo is skipped.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "studentId": { "type": "integer" },
+        "attendanceDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "idDocumentType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "verifiedByUserId": { "type": "integer" },
+        "teacherId": { "type": "integer" },
+        "verifiedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "studentId", "attendanceDate", "idDocumentType", "reason", "verifiedAtMs", "createdAt", "updatedAt"]
+    },
+    "GoogleConnection": {
+      "title": "GoogleConnection",
+      "description": "Metadata for an admin Google Sheets/Drive connection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "userId": { "type": "integer" },
+        "googleEmail": { "type": "string", "maxLength": 254 },
+        "status": { "type": "string", "enum": ["connected", "disconnected"], "maxLength": 24 },
+        "connectedAtMs": { "type": "integer" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "userId", "googleEmail", "status", "connectedAtMs", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "ConnectedSpreadsheet": {
+      "title": "ConnectedSpreadsheet",
+      "description": "Linked Google Spreadsheet configuration and column mapping.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "connectionId": { "type": "integer" },
+        "spreadsheetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "spreadsheetName": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "worksheetName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "columnMapping": { "type": "object" },
+        "lastSyncedAtMs": { "type": "integer" },
+        "status": { "type": "string", "maxLength": 32 },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "spreadsheetId", "spreadsheetName", "worksheetName", "columnMapping", "status", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "ImportHistory": {
+      "title": "ImportHistory",
+      "description": "Record of a CSV or Google Sheets student import run.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "userId": { "type": "integer" },
+        "source": { "type": "string", "maxLength": 40 },
+        "fileName": { "type": "string", "maxLength": 255 },
+        "totalRows": { "type": "integer" },
+        "importedCount": { "type": "integer" },
+        "skippedCount": { "type": "integer" },
+        "errorCount": { "type": "integer" },
+        "errors": { "type": "array" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "source", "fileName", "totalRows", "importedCount", "skippedCount", "errorCount", "errors", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "SyncHistory": {
+      "title": "SyncHistory",
+      "description": "Record of a Google Sheets attendance sync run.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "spreadsheetRecordId": { "type": "integer" },
+        "userId": { "type": "integer" },
+        "rowsSynced": { "type": "integer" },
+        "duplicateCount": { "type": "integer" },
+        "errorCount": { "type": "integer" },
+        "status": { "type": "string", "maxLength": 40 },
+        "errorLog": { "type": "string", "maxLength": 4000 },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "rowsSynced", "duplicateCount", "errorCount", "status", "errorLog", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "ReportRecord": {
+      "title": "ReportRecord",
+      "description": "Saved/generated attendance report entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "userId": { "type": "integer" },
+        "reportType": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 240 },
+        "filters": { "type": "object" },
+        "format": { "type": "string", "maxLength": 24 },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "reportType", "title", "filters", "format", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Audit trail of workspace actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "userId": { "type": "integer" },
+        "userName": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 160 },
+        "entityType": { "type": "string", "maxLength": 80 },
+        "entityId": { "type": "string", "maxLength": 120 },
+        "referenceText": { "type": "string", "maxLength": 500 },
+        "verificationMethod": { "type": "string", "maxLength": 80 },
+        "result": { "type": "string", "maxLength": 60 },
+        "details": { "type": "object" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "userName", "action", "entityType", "entityId", "referenceText", "verificationMethod", "result", "details", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app notification scoped to a user or faculty-wide inside an organization.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "userId": { "type": "integer" },
+        "type": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 240 },
+        "message": { "type": "string", "maxLength": 2000 },
+        "isRead": { "type": "boolean" },
+        "metadata": { "type": "object" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "type", "title", "message", "isRead", "metadata", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "AuthLockout": {
+      "title": "AuthLockout",
+      "description": "Admin-only brute-force lockout counter keyed by login identifier.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "identifierKey": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "failedAttempts": { "type": "integer" },
+        "lastFailedAtMs": { "type": "integer" },
+        "lockedUntilMs": { "type": "integer" },
+        "lastIp": { "type": "string", "maxLength": 80 },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "identifierKey", "failedAttempts", "lastIp", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "SecurityEvent": {
+      "title": "SecurityEvent",
+      "description": "Admin-only security audit event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "userId": { "type": "integer" },
+        "email": { "type": "string", "maxLength": 254 },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "severity": { "type": "string", "enum": ["info", "warning", "error", "critical"], "maxLength": 24 },
+        "ipAddress": { "type": "string", "maxLength": 80 },
+        "userAgent": { "type": "string", "maxLength": 500 },
+        "path": { "type": "string", "maxLength": 300 },
+        "method": { "type": "string", "maxLength": 16 },
+        "details": { "type": "object" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "eventType", "severity", "ipAddress", "userAgent", "path", "method", "details", "sourceCreatedAtMs", "createdAt", "updatedAt"]
+    },
+    "SmsSettings": {
+      "title": "SmsSettings",
+      "description": "Organization SMS gateway configuration (stores gateway token SHA-256 hash only, never plaintext keys).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "enabled": { "type": "boolean" },
+        "gatewayProvider": { "type": "string", "enum": ["android_sim", "msg91", "fast2sms", "twilio", "custom_dlt_webhook"], "maxLength": 40 },
+        "senderId": { "type": "string", "maxLength": 64 },
+        "countryCode": { "type": "string", "maxLength": 10 },
+        "adminMobileNumber": { "type": "string", "maxLength": 40 },
+        "parentNotificationsEnabled": { "type": "boolean" },
+        "adminNotificationsEnabled": { "type": "boolean" },
+        "androidGatewayConnectionMode": { "type": "string", "enum": ["agent_polling", "http_push"], "maxLength": 32 },
+        "androidGatewayEndpointUrl": { "type": "string", "maxLength": 500 },
+        "androidGatewayTokenHash": { "type": "string", "maxLength": 128 },
+        "androidGatewayDeviceName": { "type": "string", "maxLength": 120 },
+        "androidGatewayLastSeenAtMs": { "type": "integer" },
+        "androidGatewayLastError": { "type": "string", "maxLength": 500 },
+        "androidGatewayBattery": { "type": "integer" },
+        "dltEntityId": { "type": "string", "maxLength": 120 },
+        "dltCheckInTemplateId": { "type": "string", "maxLength": 120 },
+        "dltCheckOutTemplateId": { "type": "string", "maxLength": 120 },
+        "checkInMessageTemplate": { "type": "string", "maxLength": 1000 },
+        "checkOutMessageTemplate": { "type": "string", "maxLength": 1000 },
+        "updatedByUserId": { "type": "integer" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "enabled", "gatewayProvider", "senderId", "countryCode", "adminMobileNumber", "parentNotificationsEnabled", "adminNotificationsEnabled", "androidGatewayConnectionMode", "androidGatewayEndpointUrl", "androidGatewayTokenHash", "androidGatewayDeviceName", "androidGatewayLastError", "dltEntityId", "dltCheckInTemplateId", "dltCheckOutTemplateId", "checkInMessageTemplate", "checkOutMessageTemplate", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "SmsNotification": {
+      "title": "SmsNotification",
+      "description": "SMS dispatch log and delivery status record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "studentId": { "type": "integer" },
+        "attendanceRecordId": { "type": "integer" },
+        "attendanceDate": { "type": "string", "maxLength": 10 },
+        "eventType": { "type": "string", "enum": ["check_in", "check_out", "test"], "maxLength": 24 },
+        "recipientType": { "type": "string", "enum": ["parent", "admin"], "maxLength": 24 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "recipientPhone": { "type": "string", "maxLength": 40 },
+        "senderIdentity": { "type": "string", "maxLength": 64 },
+        "messageBody": { "type": "string", "maxLength": 2000 },
+        "gatewayProvider": { "type": "string", "maxLength": 40 },
+        "dltTemplateId": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "sending", "sent", "delivered", "failed"], "maxLength": 24 },
+        "providerMessageId": { "type": "string", "maxLength": 200 },
+        "providerResponse": { "type": "string", "maxLength": 4000 },
+        "errorMessage": { "type": "string", "maxLength": 1000 },
+        "attemptCount": { "type": "integer" },
+        "claimedAtMs": { "type": "integer" },
+        "eventTimestampMs": { "type": "integer" },
+        "sentAtMs": { "type": "integer" },
+        "deliveredAtMs": { "type": "integer" },
+        "sourceCreatedAtMs": { "type": "integer" },
+        "sourceUpdatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "attendanceDate", "eventType", "recipientType", "idempotencyKey", "recipientPhone", "senderIdentity", "messageBody", "gatewayProvider", "dltTemplateId", "status", "providerMessageId", "providerResponse", "errorMessage", "attemptCount", "eventTimestampMs", "sourceCreatedAtMs", "sourceUpdatedAtMs", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": "AdminGrant",
+      "description": "Trusted administrator grant documents keyed by Firebase Auth UID."
+    },
+    "/memberDirectory/{uid}": {
+      "schema": "MemberDirectoryEntry",
+      "description": "RBAC lookup directory mapping user UID to org, role, status, and assigned class/division IDs."
+    },
+    "/systemMeta/{metaId}": {
+      "schema": "SystemMeta",
+      "description": "System migration and schema version metadata."
+    },
+    "/userProfiles/{profileId}": {
+      "schema": "UserProfile",
+      "description": "Non-secret user account profiles keyed by numeric user ID."
+    },
+    "/userProfiles/{profileId}/credentials/{credId}": {
+      "schema": "UserCredential",
+      "description": "Strictly admin-isolated authentication hashes (salted scrypt only; never plaintext)."
+    },
+    "/authLockouts/{lockoutId}": {
+      "schema": "AuthLockout",
+      "description": "Admin-only login lockout counters."
+    },
+    "/organizations/{orgId}": {
+      "schema": "Organization",
+      "description": "School workspace record and attendance settings."
+    },
+    "/organizations/{orgId}/members/{memberId}": {
+      "schema": "OrganizationMember",
+      "description": "Organization membership links."
+    },
+    "/organizations/{orgId}/classes/{classId}": {
+      "schema": "SchoolClass",
+      "description": "School classes/grades."
+    },
+    "/organizations/{orgId}/divisions/{divisionId}": {
+      "schema": "Division",
+      "description": "Class sections/divisions."
+    },
+    "/organizations/{orgId}/subjects/{subjectId}": {
+      "schema": "Subject",
+      "description": "Academic subjects."
+    },
+    "/organizations/{orgId}/teachers/{teacherId}": {
+      "schema": "Teacher",
+      "description": "Teacher profiles and permission flags."
+    },
+    "/organizations/{orgId}/teacherAssignments/{assignmentId}": {
+      "schema": "TeacherAssignment",
+      "description": "Teacher-to-class/division/subject assignments."
+    },
+    "/organizations/{orgId}/classSchedules/{scheduleId}": {
+      "schema": "ClassSchedule",
+      "description": "Weekly timetable slots."
+    },
+    "/organizations/{orgId}/students/{studentId}": {
+      "schema": "Student",
+      "description": "Student profiles and parent/guardian contact details."
+    },
+    "/organizations/{orgId}/studentPhotos/{photoId}": {
+      "schema": "StudentPhoto",
+      "description": "Student photo metadata referencing Firebase Storage objects."
+    },
+    "/organizations/{orgId}/studentQrPasses/{passId}": {
+      "schema": "StudentQrPass",
+      "description": "Issued student QR passes."
+    },
+    "/organizations/{orgId}/attendanceSessions/{sessionId}": {
+      "schema": "AttendanceSession",
+      "description": "Daily attendance sessions per class and division."
+    },
+    "/organizations/{orgId}/attendanceRecords/{recordId}": {
+      "schema": "AttendanceRecord",
+      "description": "Daily per-student attendance records."
+    },
+    "/organizations/{orgId}/photoVerifications/{verifId}": {
+      "schema": "PhotoVerificationRecord",
+      "description": "Live photo verification audit records referencing Firebase Storage objects."
+    },
+    "/organizations/{orgId}/manualIdVerifications/{verifId}": {
+      "schema": "ManualIdVerification",
+      "description": "Manual ID verification audit records."
+    },
+    "/organizations/{orgId}/googleConnections/{connId}": {
+      "schema": "GoogleConnection",
+      "description": "Google Sheets/Drive OAuth connection metadata."
+    },
+    "/organizations/{orgId}/connectedSpreadsheets/{sheetId}": {
+      "schema": "ConnectedSpreadsheet",
+      "description": "Linked Google Spreadsheets and column mappings."
+    },
+    "/organizations/{orgId}/importHistory/{importId}": {
+      "schema": "ImportHistory",
+      "description": "CSV and Google Sheets import run logs."
+    },
+    "/organizations/{orgId}/syncHistory/{syncId}": {
+      "schema": "SyncHistory",
+      "description": "Google Sheets attendance sync history."
+    },
+    "/organizations/{orgId}/reports/{reportId}": {
+      "schema": "ReportRecord",
+      "description": "Generated attendance report metadata."
+    },
+    "/organizations/{orgId}/activityLogs/{logId}": {
+      "schema": "ActivityLog",
+      "description": "Workspace activity audit logs."
+    },
+    "/organizations/{orgId}/notifications/{notifId}": {
+      "schema": "Notification",
+      "description": "In-app notifications."
+    },
+    "/organizations/{orgId}/securityEvents/{eventId}": {
+      "schema": "SecurityEvent",
+      "description": "Admin-only security audit events."
+    },
+    "/organizations/{orgId}/smsSettings/{settingId}": {
+      "schema": "SmsSettings",
+      "description": "Admin-only SMS gateway configuration."
+    },
+    "/organizations/{orgId}/smsNotifications/{notifId}": {
+      "schema": "SmsNotification",
+      "description": "SMS notification history and delivery statuses."
+    }
+  }
+}

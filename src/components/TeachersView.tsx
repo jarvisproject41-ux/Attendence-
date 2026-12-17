@@ -4,6 +4,7 @@ import {
   Edit2,
   KeyRound,
   Plus,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   UserCheck,
@@ -11,7 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
-import type { AuthUser, ClassItem, TeacherItem } from '../types.ts';
+import type {
+  AuthUser,
+  ClassItem,
+  GeneratedTeacherCredentials,
+  TeacherItem,
+} from '../types.ts';
+import { TeacherCredentialsModal } from './TeacherCredentialsModal.tsx';
 
 interface TeachersViewProps {
   user: AuthUser;
@@ -38,7 +45,6 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
   const [phone, setPhone] = useState('');
   const [teacherCode, setTeacherCode] = useState('');
   const [subjectsText, setSubjectsText] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
   const [canMarkAttendance, setCanMarkAttendance] = useState(true);
   const [canScanQr, setCanScanQr] = useState(true);
   const [canManualVerify, setCanManualVerify] = useState(true);
@@ -54,6 +60,10 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
   // Delete Confirmation Modal state
   const [deleteTarget, setDeleteTarget] = useState<TeacherItem | null>(null);
 
+  const [generatedCredentials, setGeneratedCredentials] =
+    useState<GeneratedTeacherCredentials | null>(null);
+  const [accountBusyId, setAccountBusyId] = useState<number | null>(null);
+  const [confirmResetId, setConfirmResetId] = useState<number | null>(null);
   const [resetResult, setResetResult] = useState<{ email: string; code: string } | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -67,7 +77,6 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
     setPhone('');
     setTeacherCode('');
     setSubjectsText('');
-    setLoginPassword('');
     setCanMarkAttendance(true);
     setCanScanQr(true);
     setCanManualVerify(true);
@@ -83,7 +92,6 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
     setPhone(t.phone || '');
     setTeacherCode(t.teacherCode);
     setSubjectsText(t.subjectsList.join(', '));
-    setLoginPassword('');
     setCanMarkAttendance(t.canMarkAttendance);
     setCanScanQr(t.canScanQr);
     setCanManualVerify(t.canManualVerify);
@@ -115,12 +123,14 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
             canMarkAttendance,
             canScanQr,
             canManualVerify,
-            ...(loginPassword ? { loginPassword } : {}),
           }),
         });
         setSuccessMsg(`Updated teacher profile for ${fullName.trim()}.`);
       } else {
-        await apiRequest('/api/teachers', {
+        const res = await apiRequest<{
+          teacher: TeacherItem;
+          credentials?: GeneratedTeacherCredentials;
+        }>('/api/teachers', {
           method: 'POST',
           body: JSON.stringify({
             fullName: fullName.trim(),
@@ -128,13 +138,15 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
             phone: phone.trim(),
             ...(teacherCode.trim() ? { teacherCode: teacherCode.trim() } : {}),
             subjectsList,
-            loginPassword: loginPassword || undefined,
             canMarkAttendance,
             canScanQr,
             canManualVerify,
           }),
         });
-        setSuccessMsg(`Added teacher ${fullName.trim()}.`);
+        setSuccessMsg(`Added teacher ${fullName.trim()} and created their login account.`);
+        if (res.credentials) {
+          setGeneratedCredentials(res.credentials);
+        }
       }
       setShowFormModal(false);
       onRefresh();
@@ -214,6 +226,55 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
       setError(err instanceof Error ? err.message : 'Failed to delete teacher');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleCreateLoginAccount = async (teacher: TeacherItem) => {
+    setAccountBusyId(teacher.id);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiRequest<{ credentials?: GeneratedTeacherCredentials }>(
+        `/api/teachers/${teacher.id}/account`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      );
+      setSuccessMsg(`Created login account for ${teacher.fullName}.`);
+      if (res.credentials) {
+        setGeneratedCredentials(res.credentials);
+      }
+      onRefresh();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to create teacher login account');
+    } finally {
+      setAccountBusyId(null);
+    }
+  };
+
+  const handleResetPassword = async (teacher: TeacherItem) => {
+    setAccountBusyId(teacher.id);
+    setConfirmResetId(null);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiRequest<{ credentials?: GeneratedTeacherCredentials }>(
+        `/api/teachers/${teacher.id}/account/reset-password`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      );
+      setSuccessMsg(`Generated a new login password for ${teacher.fullName}.`);
+      if (res.credentials) {
+        setGeneratedCredentials(res.credentials);
+      }
+      onRefresh();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to reset teacher password');
+    } finally {
+      setAccountBusyId(null);
     }
   };
 
@@ -337,6 +398,23 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
                     >
                       {t.isActive ? 'Active' : 'Inactive'}
                     </span>
+                    {isAdmin && (
+                      <span
+                        className={`text-[11px] font-medium px-2 py-0.5 rounded-md ${
+                          t.accountStatus === 'active'
+                            ? 'bg-[#5B8DEF]/12 text-[#2E5EC4]'
+                            : t.accountStatus === 'deactivated'
+                              ? 'bg-[#EF6B6B]/12 text-[#B83232]'
+                              : 'bg-slate-100 text-[#64748B]'
+                        }`}
+                      >
+                        {t.accountStatus === 'active'
+                          ? 'Login: Active'
+                          : t.accountStatus === 'deactivated'
+                            ? 'Login: Disabled'
+                            : 'No Login'}
+                      </span>
+                    )}
                   </div>
 
                   <div className="text-xs text-[#64748B] mt-1">
@@ -390,15 +468,62 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
                       <UserPlus className="w-3.5 h-3.5 text-[#A78BFA]" />
                       <span>Assign Class</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleIssueResetCode(t.email)}
-                      title="Issue password reset code"
-                      className="h-8 px-2.5 rounded-lg border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] text-xs text-[#263247] inline-flex items-center gap-1"
-                    >
-                      <KeyRound className="w-3.5 h-3.5 text-[#FFB86B]" />
-                      <span>Reset Code</span>
-                    </button>
+                    {t.accountStatus === 'active' || t.accountStatus === 'deactivated' ? (
+                      <>
+                        {confirmResetId === t.id ? (
+                          <div className="h-8 px-2 rounded-lg border border-[#DCE5F5] bg-[#F8FAFF] inline-flex items-center gap-1.5 text-[11px]">
+                            <span className="text-[#263247] font-medium">Reset password?</span>
+                            <button
+                              type="button"
+                              disabled={accountBusyId === t.id}
+                              onClick={() => handleResetPassword(t)}
+                              className="px-1.5 py-0.5 rounded bg-[#5B8DEF] text-white font-semibold hover:bg-[#4A7CE0] disabled:opacity-50"
+                            >
+                              Yes
+                            </button>
+                            <button
+                              type="button"
+                              disabled={accountBusyId === t.id}
+                              onClick={() => setConfirmResetId(null)}
+                              className="px-1.5 py-0.5 rounded border border-[#DCE5F5] bg-white text-[#64748B] hover:text-[#263247]"
+                            >
+                              No
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={accountBusyId === t.id}
+                            onClick={() => setConfirmResetId(t.id)}
+                            title="Generate a new random login password"
+                            className="h-8 px-2.5 rounded-lg border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] text-xs text-[#263247] inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5 text-[#55BFA5]" />
+                            <span>Reset Password</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleIssueResetCode(t.loginEmail || t.email)}
+                          title="Issue password reset code"
+                          className="h-8 px-2.5 rounded-lg border border-[#DCE5F5] bg-white hover:bg-[#F8FAFF] text-xs text-[#263247] inline-flex items-center gap-1"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-[#FFB86B]" />
+                          <span>Reset Code</span>
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={accountBusyId === t.id}
+                        onClick={() => handleCreateLoginAccount(t)}
+                        title="Create teacher login account with auto-generated password"
+                        className="h-8 px-2.5 rounded-lg border border-[#5B8DEF]/40 bg-[#5B8DEF]/10 hover:bg-[#5B8DEF]/18 text-xs font-medium text-[#2E5EC4] inline-flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>{accountBusyId === t.id ? 'Creating...' : 'Create Login'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleToggleActive(t)}
@@ -515,12 +640,15 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-[#263247] mb-1">Email *</label>
+                  <label className="block text-xs font-medium text-[#263247] mb-1">
+                    Gmail Address *
+                  </label>
                   <input
                     type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    placeholder="teacher@gmail.com"
                     className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
                   />
                 </div>
@@ -561,25 +689,13 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-[#263247] mb-1">
-                  {editingTeacher
-                    ? 'Set / Reset Sign-in Password (optional)'
-                    : 'Initial Sign-in Password (optional)'}
-                </label>
-                <input
-                  type="password"
-                  minLength={6}
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  placeholder={
-                    editingTeacher
-                      ? 'Leave blank to keep existing password'
-                      : 'Min 6 chars to enable immediate login'
-                  }
-                  className="w-full h-9 px-3 text-sm border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
-                />
-              </div>
+              {!editingTeacher && (
+                <div className="p-2.5 rounded-xl border border-[#5B8DEF]/25 bg-[#5B8DEF]/8 text-[11.5px] text-[#2E5EC4] leading-snug">
+                  A teacher login account will be created automatically using this Gmail address
+                  and a strong random password. The generated password will be shown once after
+                  registration.
+                </div>
+              )}
 
               <div className="space-y-1.5 pt-1 text-xs text-[#263247] bg-[#F8FAFF] p-3 rounded-xl border border-[#E5ECF8]">
                 <div className="text-[11px] font-semibold text-[#64748B] mb-1">
@@ -763,6 +879,12 @@ export const TeachersView: React.FC<TeachersViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {generatedCredentials && (
+        <TeacherCredentialsModal
+          credentials={generatedCredentials}
+          onClose={() => setGeneratedCredentials(null)}
+        />
       )}
     </div>
   );

@@ -425,14 +425,24 @@ function initializeSchema(sqlite: Database.Database) {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       organization_id INTEGER NOT NULL UNIQUE REFERENCES organizations(id) ON DELETE CASCADE,
       enabled INTEGER NOT NULL DEFAULT 0,
-      gateway_provider TEXT NOT NULL DEFAULT 'msg91',
-      sender_id TEXT NOT NULL DEFAULT 'DTPILT',
+      gateway_provider TEXT NOT NULL DEFAULT 'android_sim',
+      sender_id TEXT NOT NULL DEFAULT 'Personal SIM',
       country_code TEXT NOT NULL DEFAULT '+91',
+      admin_mobile_number TEXT NOT NULL DEFAULT '',
+      parent_notifications_enabled INTEGER NOT NULL DEFAULT 1,
+      admin_notifications_enabled INTEGER NOT NULL DEFAULT 0,
+      android_gateway_connection_mode TEXT NOT NULL DEFAULT 'agent_polling',
+      android_gateway_endpoint_url TEXT NOT NULL DEFAULT '',
+      android_gateway_token_hash TEXT NOT NULL DEFAULT '',
+      android_gateway_device_name TEXT NOT NULL DEFAULT '',
+      android_gateway_last_seen_at INTEGER,
+      android_gateway_last_error TEXT NOT NULL DEFAULT '',
+      android_gateway_battery INTEGER,
       dlt_entity_id TEXT DEFAULT '',
       dlt_check_in_template_id TEXT DEFAULT '',
       dlt_check_out_template_id TEXT DEFAULT '',
-      check_in_message_template TEXT NOT NULL DEFAULT 'Dear Parent, Your child {{student_name}} has successfully checked in at {{time}}. Thank you.',
-      check_out_message_template TEXT NOT NULL DEFAULT 'Dear Parent, Your child {{student_name}} has successfully checked out at {{time}}. Thank you.',
+      check_in_message_template TEXT NOT NULL DEFAULT 'Dear Parent, your child {student_name} of Class {class} has checked in at {time} on {date}. - School Administration',
+      check_out_message_template TEXT NOT NULL DEFAULT 'Dear Parent, your child {student_name} of Class {class} has checked out at {time} on {date}. - School Administration',
       updated_by_user_id INTEGER REFERENCES user_profiles(id) ON DELETE SET NULL,
       updated_at INTEGER NOT NULL DEFAULT (unixepoch())
     );
@@ -440,35 +450,29 @@ function initializeSchema(sqlite: Database.Database) {
     CREATE TABLE IF NOT EXISTS sms_notifications (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-      student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-      attendance_record_id INTEGER NOT NULL REFERENCES attendance_records(id) ON DELETE CASCADE,
+      student_id INTEGER REFERENCES students(id) ON DELETE CASCADE,
+      attendance_record_id INTEGER REFERENCES attendance_records(id) ON DELETE CASCADE,
       attendance_date TEXT NOT NULL,
       event_type TEXT NOT NULL,
+      recipient_type TEXT NOT NULL DEFAULT 'parent',
       idempotency_key TEXT NOT NULL,
       recipient_phone TEXT NOT NULL DEFAULT '',
       sender_identity TEXT NOT NULL DEFAULT '',
       message_body TEXT NOT NULL DEFAULT '',
-      gateway_provider TEXT NOT NULL DEFAULT 'msg91',
+      gateway_provider TEXT NOT NULL DEFAULT 'android_sim',
       dlt_template_id TEXT DEFAULT '',
       status TEXT NOT NULL DEFAULT 'pending',
       provider_message_id TEXT DEFAULT '',
       provider_response TEXT DEFAULT '',
       error_message TEXT DEFAULT '',
       attempt_count INTEGER NOT NULL DEFAULT 1,
+      claimed_at INTEGER,
       event_timestamp INTEGER NOT NULL DEFAULT (unixepoch()),
       sent_at INTEGER,
       delivered_at INTEGER,
       created_at INTEGER NOT NULL DEFAULT (unixepoch()),
       updated_at INTEGER NOT NULL DEFAULT (unixepoch())
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS sms_notif_idempotency_idx
-      ON sms_notifications (idempotency_key);
-    CREATE UNIQUE INDEX IF NOT EXISTS sms_notif_record_event_idx
-      ON sms_notifications (attendance_record_id, event_type);
-    CREATE UNIQUE INDEX IF NOT EXISTS sms_notif_student_date_event_idx
-      ON sms_notifications (organization_id, student_id, attendance_date, event_type);
-    CREATE INDEX IF NOT EXISTS sms_notif_org_event_created_idx
-      ON sms_notifications (organization_id, event_type, created_at);
   `);
 
   const userProfileCols = sqlite
@@ -502,6 +506,114 @@ function initializeSchema(sqlite: Database.Database) {
   if (smsSettingsCols.some((c) => c.name === 'demo_sender_number')) {
     sqlite.exec('ALTER TABLE sms_settings DROP COLUMN demo_sender_number;');
   }
+  const addSmsSettingColIfMissing = (colName: string, ddl: string) => {
+    if (!smsSettingsCols.some((c) => c.name === colName)) {
+      sqlite.exec(`ALTER TABLE sms_settings ADD COLUMN ${ddl};`);
+    }
+  };
+  addSmsSettingColIfMissing('admin_mobile_number', "admin_mobile_number TEXT NOT NULL DEFAULT ''");
+  addSmsSettingColIfMissing(
+    'parent_notifications_enabled',
+    'parent_notifications_enabled INTEGER NOT NULL DEFAULT 1'
+  );
+  addSmsSettingColIfMissing(
+    'admin_notifications_enabled',
+    'admin_notifications_enabled INTEGER NOT NULL DEFAULT 0'
+  );
+  addSmsSettingColIfMissing(
+    'android_gateway_connection_mode',
+    "android_gateway_connection_mode TEXT NOT NULL DEFAULT 'agent_polling'"
+  );
+  addSmsSettingColIfMissing(
+    'android_gateway_endpoint_url',
+    "android_gateway_endpoint_url TEXT NOT NULL DEFAULT ''"
+  );
+  addSmsSettingColIfMissing(
+    'android_gateway_token_hash',
+    "android_gateway_token_hash TEXT NOT NULL DEFAULT ''"
+  );
+  addSmsSettingColIfMissing(
+    'android_gateway_device_name',
+    "android_gateway_device_name TEXT NOT NULL DEFAULT ''"
+  );
+  addSmsSettingColIfMissing('android_gateway_last_seen_at', 'android_gateway_last_seen_at INTEGER');
+  addSmsSettingColIfMissing(
+    'android_gateway_last_error',
+    "android_gateway_last_error TEXT NOT NULL DEFAULT ''"
+  );
+  addSmsSettingColIfMissing('android_gateway_battery', 'android_gateway_battery INTEGER');
+
+  const smsNotifCols = sqlite
+    .prepare('PRAGMA table_info(sms_notifications)')
+    .all() as Array<{ name: string; notnull: number }>;
+  const hasRecipientType = smsNotifCols.some((c) => c.name === 'recipient_type');
+  const hasClaimedAt = smsNotifCols.some((c) => c.name === 'claimed_at');
+  const studentIdCol = smsNotifCols.find((c) => c.name === 'student_id');
+  if (!hasRecipientType || !hasClaimedAt || (studentIdCol && studentIdCol.notnull === 1)) {
+    sqlite.exec(`
+      PRAGMA foreign_keys = OFF;
+      BEGIN TRANSACTION;
+      CREATE TABLE sms_notifications_migrated (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        student_id INTEGER REFERENCES students(id) ON DELETE CASCADE,
+        attendance_record_id INTEGER REFERENCES attendance_records(id) ON DELETE CASCADE,
+        attendance_date TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        recipient_type TEXT NOT NULL DEFAULT 'parent',
+        idempotency_key TEXT NOT NULL,
+        recipient_phone TEXT NOT NULL DEFAULT '',
+        sender_identity TEXT NOT NULL DEFAULT '',
+        message_body TEXT NOT NULL DEFAULT '',
+        gateway_provider TEXT NOT NULL DEFAULT 'android_sim',
+        dlt_template_id TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        provider_message_id TEXT DEFAULT '',
+        provider_response TEXT DEFAULT '',
+        error_message TEXT DEFAULT '',
+        attempt_count INTEGER NOT NULL DEFAULT 1,
+        claimed_at INTEGER,
+        event_timestamp INTEGER NOT NULL DEFAULT (unixepoch()),
+        sent_at INTEGER,
+        delivered_at INTEGER,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+        updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+      );
+      INSERT INTO sms_notifications_migrated (
+        id, organization_id, student_id, attendance_record_id, attendance_date, event_type,
+        recipient_type, idempotency_key, recipient_phone, sender_identity, message_body,
+        gateway_provider, dlt_template_id, status, provider_message_id, provider_response,
+        error_message, attempt_count, claimed_at, event_timestamp, sent_at, delivered_at,
+        created_at, updated_at
+      )
+      SELECT
+        id, organization_id, student_id, attendance_record_id, attendance_date, event_type,
+        'parent', idempotency_key, recipient_phone, sender_identity, message_body,
+        gateway_provider, dlt_template_id, status, provider_message_id, provider_response,
+        error_message, attempt_count, NULL, event_timestamp, sent_at, delivered_at,
+        created_at, updated_at
+      FROM sms_notifications;
+      DROP TABLE sms_notifications;
+      ALTER TABLE sms_notifications_migrated RENAME TO sms_notifications;
+      COMMIT;
+      PRAGMA foreign_keys = ON;
+    `);
+  }
+
+  sqlite.exec(`
+    DROP INDEX IF EXISTS sms_notif_record_event_idx;
+    DROP INDEX IF EXISTS sms_notif_student_date_event_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS sms_notif_idempotency_idx
+      ON sms_notifications (idempotency_key);
+    CREATE UNIQUE INDEX IF NOT EXISTS sms_notif_record_event_idx
+      ON sms_notifications (attendance_record_id, event_type, recipient_type);
+    CREATE UNIQUE INDEX IF NOT EXISTS sms_notif_student_date_event_idx
+      ON sms_notifications (organization_id, student_id, attendance_date, event_type, recipient_type);
+    CREATE INDEX IF NOT EXISTS sms_notif_org_event_created_idx
+      ON sms_notifications (organization_id, event_type, created_at);
+    CREATE INDEX IF NOT EXISTS sms_notif_org_status_idx
+      ON sms_notifications (organization_id, status, created_at);
+  `);
 
   const studentCols = sqlite
     .prepare('PRAGMA table_info(students)')
@@ -533,21 +645,180 @@ function initializeSchema(sqlite: Database.Database) {
     WHERE status = 'demo_only' OR gateway_provider = 'demo_airtel';
 
     UPDATE sms_settings
-    SET check_in_message_template = 'Dear Parent, Your child {{student_name}} has successfully checked in at {{time}}. Thank you.'
+    SET check_in_message_template = 'Dear Parent, your child {student_name} of Class {class} has checked in at {time} on {date}. - School Administration'
     WHERE check_in_message_template IN (
       'Dear Parent, {{studentName}} checked in at school on {{date}} at {{time}}. - {{senderId}}',
-      'Dear Parent, your student {{studentName}} has reached class on {{date}} at {{time}}. - {{senderId}}'
+      'Dear Parent, your student {{studentName}} has reached class on {{date}} at {{time}}. - {{senderId}}',
+      'Dear Parent, Your child {{student_name}} has successfully checked in at {{time}}. Thank you.'
     );
 
     UPDATE sms_settings
-    SET check_out_message_template = 'Dear Parent, Your child {{student_name}} has successfully checked out at {{time}}. Thank you.'
+    SET check_out_message_template = 'Dear Parent, your child {student_name} of Class {class} has checked out at {time} on {date}. - School Administration'
     WHERE check_out_message_template IN (
       'Dear Parent, {{studentName}} checked out from school on {{date}} at {{time}}. - {{senderId}}',
-      'Dear Parent, your student {{studentName}} is out from class on {{date}} at {{time}}. - {{senderId}}'
+      'Dear Parent, your student {{studentName}} is out from class on {{date}} at {{time}}. - {{senderId}}',
+      'Dear Parent, Your child {{student_name}} has successfully checked out at {{time}}. Thank you.'
     );
   `);
 
+  if (!process.env.MSG91_AUTH_KEY?.trim()) {
+    sqlite.exec(`
+      UPDATE sms_settings
+      SET gateway_provider = 'android_sim',
+          sender_id = CASE WHEN sender_id = 'DTPILT' THEN 'Personal SIM' ELSE sender_id END
+      WHERE gateway_provider = 'msg91'
+        AND COALESCE(dlt_entity_id, '') = ''
+        AND COALESCE(dlt_check_in_template_id, '') = ''
+        AND COALESCE(dlt_check_out_template_id, '') = '';
+    `);
+  }
+
+  const studentPhotoCols = sqlite
+    .prepare('PRAGMA table_info(student_photos)')
+    .all() as Array<{ name: string }>;
+  const addPhotoColIfMissing = (
+    table: string,
+    cols: Array<{ name: string }>,
+    colName: string,
+    ddl: string
+  ) => {
+    if (!cols.some((c) => c.name === colName)) {
+      sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl};`);
+    }
+  };
+  addPhotoColIfMissing('student_photos', studentPhotoCols, 'storage_path', "storage_path TEXT NOT NULL DEFAULT ''");
+  addPhotoColIfMissing('student_photos', studentPhotoCols, 'storage_status', "storage_status TEXT NOT NULL DEFAULT 'pending_auth'");
+  addPhotoColIfMissing('student_photos', studentPhotoCols, 'size_bytes', 'size_bytes INTEGER NOT NULL DEFAULT 0');
+  addPhotoColIfMissing('student_photos', studentPhotoCols, 'content_hash', "content_hash TEXT NOT NULL DEFAULT ''");
+
+  const verifPhotoCols = sqlite
+    .prepare('PRAGMA table_info(photo_verification_records)')
+    .all() as Array<{ name: string }>;
+  addPhotoColIfMissing('photo_verification_records', verifPhotoCols, 'storage_path', "storage_path TEXT NOT NULL DEFAULT ''");
+  addPhotoColIfMissing('photo_verification_records', verifPhotoCols, 'storage_status', "storage_status TEXT NOT NULL DEFAULT 'pending_auth'");
+  addPhotoColIfMissing('photo_verification_records', verifPhotoCols, 'size_bytes', 'size_bytes INTEGER NOT NULL DEFAULT 0');
+  addPhotoColIfMissing('photo_verification_records', verifPhotoCols, 'content_hash', "content_hash TEXT NOT NULL DEFAULT ''");
+
+  // Internal Firebase Firestore synchronization metadata tables (excluded from domain exports)
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS _fs_state (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
+    CREATE TABLE IF NOT EXISTS _fs_changelog (
+      table_name TEXT NOT NULL,
+      row_id INTEGER NOT NULL,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      op TEXT NOT NULL,
+      changed_at INTEGER NOT NULL,
+      PRIMARY KEY (table_name, row_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS _fs_synced_docs (
+      doc_path TEXT PRIMARY KEY,
+      table_name TEXT NOT NULL,
+      row_id INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+  `);
+
+  const trackedTableSpecs: Array<{ name: string; orgExprNew: string; orgExprOld: string }> = [
+    { name: 'organizations', orgExprNew: 'NEW.id', orgExprOld: 'OLD.id' },
+    { name: 'user_profiles', orgExprNew: '1', orgExprOld: '1' },
+    { name: 'organization_members', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'classes', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'divisions', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'subjects', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'teachers', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'teacher_assignments', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'class_schedules', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'students', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'student_photos', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'student_qr_passes', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'attendance_sessions', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'attendance_records', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'photo_verification_records', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'manual_id_verifications', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'google_connections', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'connected_spreadsheets', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'import_history', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'sync_history', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'reports', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'activity_logs', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'notifications', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'auth_lockouts', orgExprNew: '1', orgExprOld: '1' },
+    { name: 'security_events', orgExprNew: 'COALESCE(NEW.organization_id, 1)', orgExprOld: 'COALESCE(OLD.organization_id, 1)' },
+    { name: 'sms_settings', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+    { name: 'sms_notifications', orgExprNew: 'NEW.organization_id', orgExprOld: 'OLD.organization_id' },
+  ];
+
+  const pauseGuard = "COALESCE((SELECT value FROM _fs_state WHERE key = 'triggers_paused'), '0') != '1'";
+  for (const spec of trackedTableSpecs) {
+    sqlite.exec(`
+      CREATE TRIGGER IF NOT EXISTS _fs_trg_${spec.name}_ins
+      AFTER INSERT ON "${spec.name}"
+      WHEN ${pauseGuard}
+      BEGIN
+        INSERT INTO _fs_changelog (table_name, row_id, org_id, op, changed_at)
+        VALUES ('${spec.name}', NEW.id, ${spec.orgExprNew}, 'insert', unixepoch())
+        ON CONFLICT(table_name, row_id) DO UPDATE SET
+          org_id = excluded.org_id,
+          op = 'insert',
+          changed_at = excluded.changed_at;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS _fs_trg_${spec.name}_upd
+      AFTER UPDATE ON "${spec.name}"
+      WHEN ${pauseGuard}
+      BEGIN
+        INSERT INTO _fs_changelog (table_name, row_id, org_id, op, changed_at)
+        VALUES ('${spec.name}', NEW.id, ${spec.orgExprNew}, 'update', unixepoch())
+        ON CONFLICT(table_name, row_id) DO UPDATE SET
+          org_id = excluded.org_id,
+          op = CASE WHEN _fs_changelog.op = 'insert' THEN 'insert' ELSE 'update' END,
+          changed_at = excluded.changed_at;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS _fs_trg_${spec.name}_del
+      AFTER DELETE ON "${spec.name}"
+      WHEN ${pauseGuard}
+      BEGIN
+        INSERT INTO _fs_changelog (table_name, row_id, org_id, op, changed_at)
+        VALUES ('${spec.name}', OLD.id, ${spec.orgExprOld}, 'delete', unixepoch())
+        ON CONFLICT(table_name, row_id) DO UPDATE SET
+          org_id = excluded.org_id,
+          op = 'delete',
+          changed_at = excluded.changed_at;
+      END;
+    `);
+  }
+
   global._sqliteInitialized = true;
+}
+
+export function getSyncState(key: string): string | null {
+  const client = getSqliteClient();
+  const row = client
+    .prepare('SELECT value FROM _fs_state WHERE key = ? LIMIT 1')
+    .get(key) as { value: string } | undefined;
+  return row ? row.value : null;
+}
+
+export function setSyncState(key: string, value: string): void {
+  const client = getSqliteClient();
+  client
+    .prepare(
+      `INSERT INTO _fs_state (key, value, updated_at)
+       VALUES (?, ?, unixepoch())
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    )
+    .run(key, value);
+}
+
+export function setSyncTriggersPaused(paused: boolean): void {
+  setSyncState('triggers_paused', paused ? '1' : '0');
 }
 
 export function getSqliteClient(): Database.Database {

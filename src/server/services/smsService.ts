@@ -1,32 +1,89 @@
-import { and, desc, eq } from 'drizzle-orm';
+import crypto from 'node:crypto';
+import { and, asc, desc, eq, inArray, isNull, lt } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
+  classes,
+  divisions,
   smsNotifications,
   smsSettings,
   students,
 } from '../../db/schema.ts';
-import { createNotification, logActivity } from '../helpers.ts';
+import { sha256 } from '../auth.ts';
+import { createNotification, logActivity, todayIsoDate } from '../helpers.ts';
 import { sanitizeMultilineText, sanitizeText, ValidationError } from '../security/validation.ts';
 
-export type SmsGatewayProvider = 'msg91' | 'fast2sms' | 'twilio' | 'custom_dlt_webhook';
+export type SmsGatewayProvider =
+  | 'android_sim'
+  | 'msg91'
+  | 'fast2sms'
+  | 'twilio'
+  | 'custom_dlt_webhook';
 export type SmsNotificationProvider = SmsGatewayProvider;
-export type SmsEventType = 'check_in' | 'check_out';
-export type SmsDeliveryStatus = 'pending' | 'sent' | 'delivered' | 'failed';
+export type AndroidGatewayConnectionMode = 'agent_polling' | 'http_push';
+export type SmsRecipientType = 'parent' | 'admin';
+export type SmsEventType = 'check_in' | 'check_out' | 'test';
+export type SmsDeliveryStatus = 'pending' | 'sending' | 'sent' | 'delivered' | 'failed';
 
 export const DEFAULT_CHECK_IN_TEMPLATE =
-  'Dear Parent, Your child {{student_name}} has successfully checked in at {{time}}. Thank you.';
+  'Dear Parent, your child {student_name} of Class {class} has checked in at {time} on {date}. - School Administration';
 export const DEFAULT_CHECK_OUT_TEMPLATE =
-  'Dear Parent, Your child {{student_name}} has successfully checked out at {{time}}. Thank you.';
+  'Dear Parent, your child {student_name} of Class {class} has checked out at {time} on {date}. - School Administration';
+
+const ANDROID_ONLINE_WINDOW_MS = 90_000;
+const ANDROID_CLAIM_TIMEOUT_MS = 5 * 60_000;
 
 export interface SmsProviderEnvStatus {
+  android_sim: boolean;
   msg91: boolean;
   fast2sms: boolean;
   twilio: boolean;
   custom_dlt_webhook: boolean;
 }
 
+export interface AndroidGatewayLiveStatus {
+  mode: AndroidGatewayConnectionMode;
+  state: 'online' | 'waiting' | 'offline' | 'unpaired' | 'ready';
+  label: string;
+  detail: string;
+  online: boolean;
+  tokenConfigured: boolean;
+  endpointConfigured: boolean;
+  deviceName: string;
+  lastSeenAt: string | null;
+  battery: number | null;
+  lastError: string;
+}
+
+export type SmsSettingsRow = typeof smsSettings.$inferSelect;
+
+export interface PublicSmsSettings {
+  id: number;
+  organizationId: number;
+  enabled: boolean;
+  gatewayProvider: SmsGatewayProvider;
+  senderId: string;
+  countryCode: string;
+  adminMobileNumber: string;
+  parentNotificationsEnabled: boolean;
+  adminNotificationsEnabled: boolean;
+  androidGatewayConnectionMode: AndroidGatewayConnectionMode;
+  androidGatewayEndpointUrl: string;
+  androidGatewayTokenConfigured: boolean;
+  androidGatewayStatus: AndroidGatewayLiveStatus;
+  dltEntityId: string;
+  dltCheckInTemplateId: string;
+  dltCheckOutTemplateId: string;
+  checkInMessageTemplate: string;
+  checkOutMessageTemplate: string;
+  updatedAt: Date;
+}
+
 export function getSmsProviderEnvStatus(): SmsProviderEnvStatus {
   return {
+    android_sim: Boolean(
+      process.env.ANDROID_SMS_GATEWAY_URL?.trim() ||
+        process.env.ANDROID_SMS_GATEWAY_TOKEN?.trim()
+    ),
     msg91: Boolean(process.env.MSG91_AUTH_KEY?.trim()),
     fast2sms: Boolean(process.env.FAST2SMS_API_KEY?.trim()),
     twilio: Boolean(
@@ -40,9 +97,171 @@ export function isProviderConfigured(provider: SmsGatewayProvider): boolean {
   return getSmsProviderEnvStatus()[provider];
 }
 
+export function computeAndroidGatewayStatus(settings: SmsSettingsRow): AndroidGatewayLiveStatus {
+  const mode = (settings.androidGatewayConnectionMode ||
+    'agent_polling') as AndroidGatewayConnectionMode;
+  const tokenConfigured = Boolean(
+    settings.androidGatewayTokenHash?.trim() || process.env.ANDROID_SMS_GATEWAY_TOKEN?.trim()
+  );
+  const endpointConfigured = Boolean(
+    settings.androidGatewayEndpointUrl?.trim() || process.env.ANDROID_SMS_GATEWAY_URL?.trim()
+  );
+  const lastSeenDate = settings.androidGatewayLastSeenAt
+    ? new Date(settings.androidGatewayLastSeenAt)
+    : null;
+  const lastSeenMs = lastSeenDate ? lastSeenDate.getTime() : 0;
+  const isRecentlySeen = Boolean(lastSeenMs && Date.now() - lastSeenMs <= ANDROID_ONLINE_WINDOW_MS);
+  const deviceName = settings.androidGatewayDeviceName || '';
+  const lastError = settings.androidGatewayLastError || '';
+  const battery =
+    typeof settings.androidGatewayBattery === 'number' ? settings.androidGatewayBattery : null;
+
+  if (mode === 'http_push') {
+    if (!endpointConfigured) {
+      return {
+        mode,
+        state: 'unpaired',
+        label: 'Endpoint Missing',
+        detail:
+          'Enter an HTTPS Android SMS Gateway URL or configure ANDROID_SMS_GATEWAY_URL in server env.',
+        online: false,
+        tokenConfigured,
+        endpointConfigured: false,
+        deviceName,
+        lastSeenAt: lastSeenDate ? lastSeenDate.toISOString() : null,
+        battery,
+        lastError,
+      };
+    }
+    if (lastError) {
+      return {
+        mode,
+        state: 'offline',
+        label: 'Gateway Unreachable',
+        detail: lastError,
+        online: false,
+        tokenConfigured,
+        endpointConfigured: true,
+        deviceName,
+        lastSeenAt: lastSeenDate ? lastSeenDate.toISOString() : null,
+        battery,
+        lastError,
+      };
+    }
+    return {
+      mode,
+      state: isRecentlySeen ? 'online' : 'ready',
+      label: isRecentlySeen ? 'Connected (HTTP Push)' : 'HTTP Push Ready',
+      detail: isRecentlySeen
+        ? 'Android SMS Gateway HTTP endpoint responded successfully.'
+        : 'Server will push SMS payloads to your configured Android gateway endpoint.',
+      online: true,
+      tokenConfigured,
+      endpointConfigured: true,
+      deviceName,
+      lastSeenAt: lastSeenDate ? lastSeenDate.toISOString() : null,
+      battery,
+      lastError,
+    };
+  }
+
+  // agent_polling mode
+  if (!tokenConfigured) {
+    return {
+      mode,
+      state: 'unpaired',
+      label: 'Not Paired',
+      detail: 'Generate a Gateway Key below and connect your Android SIM gateway phone.',
+      online: false,
+      tokenConfigured: false,
+      endpointConfigured,
+      deviceName,
+      lastSeenAt: null,
+      battery,
+      lastError,
+    };
+  }
+
+  if (isRecentlySeen) {
+    return {
+      mode,
+      state: 'online',
+      label: 'Online · SIM Ready',
+      detail: deviceName
+        ? `Connected to ${deviceName}. Outgoing SMS are dispatched through its SIM card.`
+        : 'Android SIM gateway device is online and actively polling for messages.',
+      online: true,
+      tokenConfigured: true,
+      endpointConfigured,
+      deviceName,
+      lastSeenAt: lastSeenDate ? lastSeenDate.toISOString() : null,
+      battery,
+      lastError,
+    };
+  }
+
+  if (lastSeenDate) {
+    return {
+      mode,
+      state: 'offline',
+      label: 'Phone Offline',
+      detail: `Last connected ${lastSeenDate.toLocaleString()}. New SMS stay queued as Pending until the Android phone reconnects.`,
+      online: false,
+      tokenConfigured: true,
+      endpointConfigured,
+      deviceName,
+      lastSeenAt: lastSeenDate.toISOString(),
+      battery,
+      lastError,
+    };
+  }
+
+  return {
+    mode,
+    state: 'waiting',
+    label: 'Waiting for Phone',
+    detail:
+      'Gateway Key is active. Start the Android SMS Gateway companion on your phone to begin sending via SIM.',
+    online: false,
+    tokenConfigured: true,
+    endpointConfigured,
+    deviceName,
+    lastSeenAt: null,
+    battery,
+    lastError,
+  };
+}
+
+export function serializeSmsSettings(settings: SmsSettingsRow): PublicSmsSettings {
+  const androidGatewayStatus = computeAndroidGatewayStatus(settings);
+  return {
+    id: settings.id,
+    organizationId: settings.organizationId,
+    enabled: settings.enabled,
+    gatewayProvider: (settings.gatewayProvider || 'android_sim') as SmsGatewayProvider,
+    senderId: settings.senderId,
+    countryCode: settings.countryCode || '+91',
+    adminMobileNumber: settings.adminMobileNumber || '',
+    parentNotificationsEnabled: settings.parentNotificationsEnabled ?? true,
+    adminNotificationsEnabled: settings.adminNotificationsEnabled ?? false,
+    androidGatewayConnectionMode: (settings.androidGatewayConnectionMode ||
+      'agent_polling') as AndroidGatewayConnectionMode,
+    androidGatewayEndpointUrl: settings.androidGatewayEndpointUrl || '',
+    androidGatewayTokenConfigured: androidGatewayStatus.tokenConfigured,
+    androidGatewayStatus,
+    dltEntityId: settings.dltEntityId || '',
+    dltCheckInTemplateId: settings.dltCheckInTemplateId || '',
+    dltCheckOutTemplateId: settings.dltCheckOutTemplateId || '',
+    checkInMessageTemplate: settings.checkInMessageTemplate || DEFAULT_CHECK_IN_TEMPLATE,
+    checkOutMessageTemplate: settings.checkOutMessageTemplate || DEFAULT_CHECK_OUT_TEMPLATE,
+    updatedAt: settings.updatedAt,
+  };
+}
+
 export function normalizeParentPhoneNumber(
   rawPhone: string | null | undefined,
-  defaultCountryCode = '+91'
+  defaultCountryCode = '+91',
+  fieldLabel = 'Registered parent/guardian mobile number'
 ): { valid: boolean; e164: string; indian10: string; reason?: string } {
   const cleaned = String(rawPhone || '').replace(/[\s\-().]/g, '');
   if (!cleaned) {
@@ -50,11 +269,10 @@ export function normalizeParentPhoneNumber(
       valid: false,
       e164: '',
       indian10: '',
-      reason: 'Registered parent/guardian mobile number is missing.',
+      reason: `${fieldLabel} is missing.`,
     };
   }
 
-  // Indian 10-digit mobile number starting with 6-9
   if (/^[6-9]\d{9}$/.test(cleaned)) {
     const cc = defaultCountryCode.startsWith('+') ? defaultCountryCode : `+${defaultCountryCode}`;
     return {
@@ -64,7 +282,6 @@ export function normalizeParentPhoneNumber(
     };
   }
 
-  // Leading 0 + 10-digit Indian mobile number
   if (/^0[6-9]\d{9}$/.test(cleaned)) {
     const ten = cleaned.slice(1);
     const cc = defaultCountryCode.startsWith('+') ? defaultCountryCode : `+${defaultCountryCode}`;
@@ -75,7 +292,6 @@ export function normalizeParentPhoneNumber(
     };
   }
 
-  // 91 + 10-digit Indian mobile without +
   if (/^91[6-9]\d{9}$/.test(cleaned)) {
     return {
       valid: true,
@@ -84,7 +300,6 @@ export function normalizeParentPhoneNumber(
     };
   }
 
-  // +91 + 10-digit Indian mobile
   if (/^\+91[6-9]\d{9}$/.test(cleaned)) {
     return {
       valid: true,
@@ -93,7 +308,6 @@ export function normalizeParentPhoneNumber(
     };
   }
 
-  // Generic E.164 international mobile number
   if (/^\+[1-9]\d{7,14}$/.test(cleaned)) {
     return {
       valid: true,
@@ -106,7 +320,7 @@ export function normalizeParentPhoneNumber(
     valid: false,
     e164: '',
     indian10: '',
-    reason: 'Registered parent/guardian mobile number is not in a valid mobile format.',
+    reason: `${fieldLabel} is not in a valid mobile format.`,
   };
 }
 
@@ -119,7 +333,6 @@ export function maskParentPhoneNumber(rawPhone: string | null | undefined): stri
     return `+91 ******${last4}`;
   }
   if (trimmed.startsWith('+') && trimmed.length > 7) {
-    // Preserve country prefix and mask middle digits
     const ccMatch = /^\+(\d{1,2})/.exec(trimmed);
     if (ccMatch) {
       const cc = `+${ccMatch[1]}`;
@@ -134,17 +347,24 @@ export function validateSenderIdentity(
   rawSender: unknown,
   provider: SmsGatewayProvider
 ): string {
-  const cleaned = sanitizeText(rawSender, 20);
+  const cleaned = sanitizeText(rawSender, 24);
+  if (provider === 'android_sim') {
+    if (!cleaned) return 'Personal SIM';
+    if (/^\+[1-9]\d{7,14}$/.test(cleaned)) return cleaned;
+    if (/^[A-Za-z0-9 _.-]{2,24}$/.test(cleaned)) return cleaned;
+    throw new ValidationError(
+      'Sender label for Personal SIM must be a valid phone number or 2–24 character label.'
+    );
+  }
+
   if (!cleaned) {
     throw new ValidationError('Approved SMS Sender ID or sender number is required');
   }
 
-  // Allow E.164 phone number (e.g., +919800000000 or +14155550123)
   if (/^\+[1-9]\d{7,14}$/.test(cleaned)) {
     return cleaned;
   }
 
-  // TRAI DLT Header (3 to 11 uppercase alphanumeric, standard in India is 6 chars)
   const upper = cleaned.toUpperCase();
   if (/^[A-Z0-9]{3,11}$/.test(upper)) {
     if (provider === 'twilio' && upper.length < 3) {
@@ -178,6 +398,40 @@ export function validateSmsTemplate(value: unknown, fieldName: string): string {
   return cleaned;
 }
 
+export function validateAndroidGatewayEndpointUrl(rawUrl: unknown): string {
+  const cleaned = sanitizeText(rawUrl, 300);
+  if (!cleaned) return '';
+
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new ValidationError('Android SMS Gateway endpoint URL must be a valid URL.');
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new ValidationError('Android SMS Gateway URL must start with https:// or http://.');
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host === '169.254.169.254' ||
+    host === 'metadata.google.internal' ||
+    host.startsWith('fe80:')
+  ) {
+    throw new ValidationError(
+      'Loopback or cloud metadata addresses cannot be used as an Android SMS Gateway endpoint.'
+    );
+  }
+
+  return parsed.toString();
+}
+
 export function formatSmsDateTime(
   timestamp: Date,
   attendanceDate: string,
@@ -198,9 +452,37 @@ export function formatSmsDateTime(
   };
 }
 
+function formatClassLabelForTemplate(
+  template: string,
+  className: string,
+  sectionName: string
+): { fullClassLabel: string; shortClassLabel: string } {
+  const cleanClass = (className || '').trim();
+  const cleanSection = (sectionName || '').trim();
+  const shortClass = cleanClass.replace(/^class\s+/i, '').trim() || cleanClass;
+  const shortSection = cleanSection.replace(/^section\s+/i, '').trim() || cleanSection;
+
+  const fullClassLabel =
+    cleanClass && shortSection
+      ? `${cleanClass} - ${shortSection}`
+      : cleanClass || 'Class';
+  const shortClassLabel =
+    shortClass && shortSection
+      ? `${shortClass} - ${shortSection}`
+      : shortClass || 'Class';
+
+  const hasLiteralClassPrefix = /\bclass\s+\{\{?class\}?\}/i.test(template);
+  return {
+    fullClassLabel: hasLiteralClassPrefix ? shortClassLabel : fullClassLabel,
+    shortClassLabel,
+  };
+}
+
 export function renderSmsMessage(params: {
   template: string;
   studentName: string;
+  className?: string;
+  sectionName?: string;
   rollNumber: string;
   attendanceDate: string;
   eventTimestamp: Date;
@@ -212,16 +494,38 @@ export function renderSmsMessage(params: {
     params.attendanceDate,
     params.countryCode
   );
+  const { fullClassLabel, shortClassLabel } = formatClassLabelForTemplate(
+    params.template,
+    params.className || '',
+    params.sectionName || ''
+  );
+
   return params.template
     .replaceAll('{{student_name}}', params.studentName)
+    .replaceAll('{student_name}', params.studentName)
     .replaceAll('{{studentName}}', params.studentName)
+    .replaceAll('{studentName}', params.studentName)
+    .replaceAll('{{class}}', fullClassLabel)
+    .replaceAll('{class}', fullClassLabel)
+    .replaceAll('{{className}}', params.className || shortClassLabel)
+    .replaceAll('{className}', params.className || shortClassLabel)
+    .replaceAll('{{section}}', params.sectionName || '')
+    .replaceAll('{section}', params.sectionName || '')
+    .replaceAll('{{division}}', params.sectionName || '')
+    .replaceAll('{division}', params.sectionName || '')
     .replaceAll('{{time}}', formattedTime)
+    .replaceAll('{time}', formattedTime)
     .replaceAll('{{rollNumber}}', params.rollNumber)
+    .replaceAll('{rollNumber}', params.rollNumber)
+    .replaceAll('{{roll_number}}', params.rollNumber)
+    .replaceAll('{roll_number}', params.rollNumber)
     .replaceAll('{{date}}', formattedDate)
-    .replaceAll('{{senderId}}', params.senderId);
+    .replaceAll('{date}', formattedDate)
+    .replaceAll('{{senderId}}', params.senderId)
+    .replaceAll('{senderId}', params.senderId);
 }
 
-export async function getOrCreateSmsSettings(organizationId: number) {
+export async function getOrCreateSmsSettings(organizationId: number): Promise<SmsSettingsRow> {
   const [existing] = await db
     .select()
     .from(smsSettings)
@@ -233,10 +537,18 @@ export async function getOrCreateSmsSettings(organizationId: number) {
     .insert(smsSettings)
     .values({
       organizationId,
-      enabled: true,
-      gatewayProvider: 'msg91',
-      senderId: 'DTPILT',
+      enabled: false,
+      gatewayProvider: 'android_sim',
+      senderId: 'Personal SIM',
       countryCode: '+91',
+      adminMobileNumber: '',
+      parentNotificationsEnabled: true,
+      adminNotificationsEnabled: false,
+      androidGatewayConnectionMode: 'agent_polling',
+      androidGatewayEndpointUrl: '',
+      androidGatewayTokenHash: '',
+      androidGatewayDeviceName: '',
+      androidGatewayLastError: '',
       dltEntityId: '',
       dltCheckInTemplateId: '',
       dltCheckOutTemplateId: '',
@@ -255,6 +567,27 @@ export async function getOrCreateSmsSettings(organizationId: number) {
   return refetched;
 }
 
+export async function expireStaleAndroidSms(organizationId?: number) {
+  const cutoff = new Date(Date.now() - ANDROID_CLAIM_TIMEOUT_MS);
+  const now = new Date();
+  await db
+    .update(smsNotifications)
+    .set({
+      status: 'failed',
+      errorMessage:
+        'Timed out waiting for Android SIM phone confirmation. Check phone internet/SIM signal and tap Retry.',
+      updatedAt: now,
+    })
+    .where(
+      and(
+        ...(organizationId ? [eq(smsNotifications.organizationId, organizationId)] : []),
+        eq(smsNotifications.gatewayProvider, 'android_sim'),
+        eq(smsNotifications.status, 'sending'),
+        lt(smsNotifications.claimedAt, cutoff)
+      )
+    );
+}
+
 interface GatewayDispatchResult {
   ok: boolean;
   status: SmsDeliveryStatus;
@@ -265,6 +598,7 @@ interface GatewayDispatchResult {
 
 async function dispatchSmsViaGateway(params: {
   provider: SmsGatewayProvider;
+  settings: SmsSettingsRow;
   senderIdentity: string;
   recipientE164: string;
   recipientIndian10: string;
@@ -279,6 +613,7 @@ async function dispatchSmsViaGateway(params: {
 }): Promise<GatewayDispatchResult> {
   const {
     provider,
+    settings,
     senderIdentity,
     recipientE164,
     recipientIndian10,
@@ -291,6 +626,173 @@ async function dispatchSmsViaGateway(params: {
     dltTemplateId,
     idempotencyKey,
   } = params;
+
+  if (provider === 'android_sim') {
+    const mode = (settings.androidGatewayConnectionMode ||
+      'agent_polling') as AndroidGatewayConnectionMode;
+    const tokenConfigured = Boolean(
+      settings.androidGatewayTokenHash?.trim() || process.env.ANDROID_SMS_GATEWAY_TOKEN?.trim()
+    );
+
+    if (mode === 'agent_polling') {
+      if (!tokenConfigured) {
+        return {
+          ok: false,
+          status: 'failed',
+          providerMessageId: '',
+          providerResponse: '',
+          errorMessage:
+            'Personal SIM Gateway is not paired yet. Generate a Gateway Key in Admin Settings and pair your Android phone.',
+        };
+      }
+
+      const gatewayLive = computeAndroidGatewayStatus(settings);
+      // Never fake 'sent' in polling mode — stay 'pending' until Android phone polls & confirms SIM send.
+      return {
+        ok: true,
+        status: 'pending',
+        providerMessageId: '',
+        providerResponse: gatewayLive.online
+          ? 'Queued for connected Android SIM device'
+          : 'Queued as pending (waiting for Android SIM device heartbeat)',
+        errorMessage: '',
+      };
+    }
+
+    // http_push mode to configured Android SMS Gateway endpoint
+    const endpointUrl =
+      settings.androidGatewayEndpointUrl?.trim() || process.env.ANDROID_SMS_GATEWAY_URL?.trim();
+    if (!endpointUrl) {
+      return {
+        ok: false,
+        status: 'failed',
+        providerMessageId: '',
+        providerResponse: '',
+        errorMessage:
+          'Android SMS Gateway URL is not configured in Admin Settings or ANDROID_SMS_GATEWAY_URL.',
+      };
+    }
+
+    let parsedUrl: URL;
+    try {
+      const safeStr = validateAndroidGatewayEndpointUrl(endpointUrl);
+      parsedUrl = new URL(safeStr);
+    } catch (urlErr) {
+      return {
+        ok: false,
+        status: 'failed',
+        providerMessageId: '',
+        providerResponse: '',
+        errorMessage:
+          urlErr instanceof Error ? urlErr.message : 'Invalid Android SMS Gateway URL.',
+      };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const pushToken = process.env.ANDROID_SMS_GATEWAY_TOKEN?.trim();
+      const resp = await fetch(parsedUrl.toString(), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': idempotencyKey,
+          ...(pushToken ? { Authorization: `Bearer ${pushToken}` } : {}),
+        },
+        body: JSON.stringify({
+          to: recipientE164,
+          phone: recipientE164,
+          message: messageBody,
+          text: messageBody,
+          from: senderIdentity,
+          eventType,
+          studentName,
+          attendanceDate,
+          eventTime: formattedTime,
+          idempotencyKey,
+        }),
+        signal: controller.signal,
+      });
+
+      const bodyText = await resp.text();
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(bodyText);
+      } catch {
+        // non-JSON response
+      }
+
+      if (!resp.ok) {
+        const errMsg = String(
+          parsed.error || parsed.message || `Android SMS Gateway returned HTTP ${resp.status}`
+        ).slice(0, 300);
+        await db
+          .update(smsSettings)
+          .set({ androidGatewayLastError: errMsg, updatedAt: new Date() })
+          .where(eq(smsSettings.id, settings.id));
+        return {
+          ok: false,
+          status: 'failed',
+          providerMessageId: '',
+          providerResponse: bodyText.slice(0, 300),
+          errorMessage: errMsg,
+        };
+      }
+
+      const rawStatus = String(parsed.status || 'sent').toLowerCase();
+      const mappedStatus: SmsDeliveryStatus =
+        rawStatus === 'delivered'
+          ? 'delivered'
+          : rawStatus === 'pending' || rawStatus === 'queued'
+            ? 'pending'
+            : rawStatus === 'failed'
+              ? 'failed'
+              : 'sent';
+
+      await db
+        .update(smsSettings)
+        .set({
+          androidGatewayLastSeenAt: new Date(),
+          androidGatewayLastError:
+            mappedStatus === 'failed'
+              ? String(parsed.error || 'Android SIM gateway reported failure').slice(0, 300)
+              : '',
+          updatedAt: new Date(),
+        })
+        .where(eq(smsSettings.id, settings.id));
+
+      return {
+        ok: mappedStatus !== 'failed',
+        status: mappedStatus,
+        providerMessageId: String(parsed.messageId || parsed.id || ''),
+        providerResponse: bodyText.slice(0, 300),
+        errorMessage:
+          mappedStatus === 'failed'
+            ? String(parsed.error || parsed.message || 'Android SIM send failed')
+            : '',
+      };
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.name === 'AbortError'
+            ? 'Android SMS Gateway did not respond within 10 seconds (phone may be offline).'
+            : `Cannot reach Android SMS Gateway: ${err.message}`
+          : 'Android SMS Gateway is unreachable.';
+      await db
+        .update(smsSettings)
+        .set({ androidGatewayLastError: msg.slice(0, 300), updatedAt: new Date() })
+        .where(eq(smsSettings.id, settings.id));
+      return {
+        ok: false,
+        status: 'failed',
+        providerMessageId: '',
+        providerResponse: '',
+        errorMessage: msg.slice(0, 300),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
@@ -634,7 +1136,7 @@ export interface TriggerAttendanceSmsInput {
   attendanceRecordId: number;
   studentId: number;
   attendanceDate: string;
-  eventType: SmsEventType;
+  eventType: 'check_in' | 'check_out';
   eventTimestamp: Date;
   actorUserId: number | null;
   actorUserName: string;
@@ -651,6 +1153,10 @@ export interface SmsDispatchOutcome {
   messageBody?: string;
   errorMessage?: string;
   gatewayProvider?: string;
+  gatewayOnline?: boolean;
+  adminNotified?: boolean;
+  adminStatus?: SmsDeliveryStatus;
+  adminPhone?: string;
 }
 
 export function buildSmsOutcome(
@@ -659,120 +1165,117 @@ export function buildSmsOutcome(
     duplicatePrevented?: boolean;
     disabled?: boolean;
     unverifiedSampleContact?: boolean;
+    gatewayOnline?: boolean;
     notification?: typeof smsNotifications.$inferSelect;
+    adminNotification?: typeof smsNotifications.$inferSelect;
   } | null
 ): SmsDispatchOutcome | null {
   if (!dispatch) return null;
-  const n = dispatch.notification;
+  const n = dispatch.notification || dispatch.adminNotification;
   return {
     triggered: dispatch.triggered,
     duplicatePrevented: dispatch.duplicatePrevented,
     disabled: dispatch.disabled,
     unverifiedSampleContact: dispatch.unverifiedSampleContact,
     status: n ? (n.status as SmsDeliveryStatus) : undefined,
-    recipientPhone: n?.recipientPhone ? maskParentPhoneNumber(n.recipientPhone) : undefined,
+    recipientPhone: dispatch.notification?.recipientPhone
+      ? maskParentPhoneNumber(dispatch.notification.recipientPhone)
+      : dispatch.adminNotification?.recipientPhone
+        ? maskParentPhoneNumber(dispatch.adminNotification.recipientPhone)
+        : undefined,
     senderIdentity: n?.senderIdentity || undefined,
     messageBody: n?.messageBody || undefined,
     errorMessage: n?.errorMessage || undefined,
     gatewayProvider: n?.gatewayProvider || undefined,
+    gatewayOnline: dispatch.gatewayOnline,
+    adminNotified: Boolean(dispatch.adminNotification),
+    adminStatus: dispatch.adminNotification
+      ? (dispatch.adminNotification.status as SmsDeliveryStatus)
+      : undefined,
+    adminPhone: dispatch.adminNotification?.recipientPhone
+      ? maskParentPhoneNumber(dispatch.adminNotification.recipientPhone)
+      : undefined,
   };
 }
 
-export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInput): Promise<{
-  triggered: boolean;
+function resolveSenderIdentity(settings: SmsSettingsRow, provider: SmsGatewayProvider): string {
+  if (provider === 'twilio' && process.env.TWILIO_FROM_NUMBER?.trim()) {
+    return process.env.TWILIO_FROM_NUMBER.trim();
+  }
+  if (provider === 'android_sim') {
+    const adminCheck = normalizeParentPhoneNumber(
+      settings.adminMobileNumber,
+      settings.countryCode || '+91',
+      'Admin mobile number'
+    );
+    if (adminCheck.valid && (!settings.senderId || settings.senderId === 'DTPILT')) {
+      return adminCheck.e164;
+    }
+    return settings.senderId || 'Personal SIM';
+  }
+  return settings.senderId || 'DTPILT';
+}
+
+async function createAndDispatchSingleSms(params: {
+  organizationId: number;
+  settings: SmsSettingsRow;
+  studentId: number | null;
+  studentName: string;
+  className: string;
+  sectionName: string;
+  rollNumber: string;
+  attendanceRecordId: number | null;
+  attendanceDate: string;
+  eventType: SmsEventType;
+  recipientType: SmsRecipientType;
+  rawPhone: string;
+  messageBody: string;
+  dltTemplateId: string;
+  idempotencyKey: string;
+  eventTimestamp: Date;
+  actorUserId: number | null;
+  actorUserName: string;
+}): Promise<{
+  created: boolean;
   duplicatePrevented?: boolean;
-  disabled?: boolean;
-  unverifiedSampleContact?: boolean;
   notification?: typeof smsNotifications.$inferSelect;
 }> {
-  const settings = await getOrCreateSmsSettings(input.organizationId);
-  if (!settings.enabled) {
-    return { triggered: false, disabled: true };
-  }
-
-  // Strictly fetch this specific student's registered parent/guardian mobile number by unique student ID
-  const [stu] = await db
-    .select({
-      id: students.id,
-      fullName: students.fullName,
-      rollNumber: students.rollNumber,
-      guardianName: students.guardianName,
-      guardianContact: students.guardianContact,
-      isSampleRecord: students.isSampleRecord,
-      contactVerified: students.contactVerified,
-    })
-    .from(students)
-    .where(
-      and(eq(students.id, input.studentId), eq(students.organizationId, input.organizationId))
-    )
-    .limit(1);
-
-  if (!stu) {
-    return { triggered: false };
-  }
-
-  // Safety guard: never dispatch live SMS to sample/placeholder contacts until an admin verifies them
-  if (!stu.contactVerified || stu.isSampleRecord) {
-    return { triggered: false, unverifiedSampleContact: true };
-  }
-
-  const provider = (settings.gatewayProvider || 'msg91') as SmsGatewayProvider;
-  const senderIdentity =
-    provider === 'twilio' && process.env.TWILIO_FROM_NUMBER?.trim()
-      ? process.env.TWILIO_FROM_NUMBER.trim()
-      : settings.senderId;
-
-  const template =
-    input.eventType === 'check_in'
-      ? settings.checkInMessageTemplate || DEFAULT_CHECK_IN_TEMPLATE
-      : settings.checkOutMessageTemplate || DEFAULT_CHECK_OUT_TEMPLATE;
-
-  const dltTemplateId =
-    input.eventType === 'check_in'
-      ? settings.dltCheckInTemplateId || ''
-      : settings.dltCheckOutTemplateId || '';
-
-  const messageBody = renderSmsMessage({
-    template,
-    studentName: stu.fullName,
-    rollNumber: stu.rollNumber,
-    attendanceDate: input.attendanceDate,
-    eventTimestamp: input.eventTimestamp,
-    senderId: senderIdentity,
-    countryCode: settings.countryCode || '+91',
-  });
-
+  const provider = (params.settings.gatewayProvider || 'android_sim') as SmsGatewayProvider;
+  const senderIdentity = resolveSenderIdentity(params.settings, provider);
+  const phoneLabel =
+    params.recipientType === 'admin'
+      ? 'Admin mobile number'
+      : 'Registered parent/guardian mobile number';
   const phoneCheck = normalizeParentPhoneNumber(
-    stu.guardianContact,
-    settings.countryCode || '+91'
+    params.rawPhone,
+    params.settings.countryCode || '+91',
+    phoneLabel
   );
 
-  const idempotencyKey = `${input.organizationId}:${stu.id}:${input.attendanceDate}:${input.eventType}`;
-
-  // Atomic idempotency claim: guarantees strictly 1 SMS per check-in & 1 SMS per check-out per student per date
   const insertedRows = await db
     .insert(smsNotifications)
     .values({
-      organizationId: input.organizationId,
-      studentId: stu.id,
-      attendanceRecordId: input.attendanceRecordId,
-      attendanceDate: input.attendanceDate,
-      eventType: input.eventType,
-      idempotencyKey,
-      recipientPhone: phoneCheck.valid ? phoneCheck.e164 : sanitizeText(stu.guardianContact, 40),
+      organizationId: params.organizationId,
+      studentId: params.studentId,
+      attendanceRecordId: params.attendanceRecordId,
+      attendanceDate: params.attendanceDate,
+      eventType: params.eventType,
+      recipientType: params.recipientType,
+      idempotencyKey: params.idempotencyKey,
+      recipientPhone: phoneCheck.valid ? phoneCheck.e164 : sanitizeText(params.rawPhone, 40),
       senderIdentity,
-      messageBody,
+      messageBody: params.messageBody,
       gatewayProvider: provider,
-      dltTemplateId,
+      dltTemplateId: params.dltTemplateId,
       status: 'pending',
       attemptCount: 1,
-      eventTimestamp: input.eventTimestamp,
+      eventTimestamp: params.eventTimestamp,
     })
     .onConflictDoNothing()
     .returning();
 
   if (insertedRows.length === 0) {
-    return { triggered: false, duplicatePrevented: true };
+    return { created: false, duplicatePrevented: true };
   }
 
   const pendingRow = insertedRows[0];
@@ -782,46 +1285,49 @@ export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInpu
       .update(smsNotifications)
       .set({
         status: 'failed',
-        errorMessage: `${phoneCheck.reason} Update the student record with a valid parent/guardian mobile number.`,
+        errorMessage: `${phoneCheck.reason} Update the ${
+          params.recipientType === 'admin' ? 'Admin SMS settings' : 'student record'
+        } with a valid mobile number.`,
         updatedAt: new Date(),
       })
       .where(eq(smsNotifications.id, pendingRow.id))
       .returning();
 
     await logActivity({
-      organizationId: input.organizationId,
-      userId: input.actorUserId,
-      userName: input.actorUserName,
-      action: input.eventType === 'check_in' ? 'Check-in SMS failed' : 'Check-out SMS failed',
+      organizationId: params.organizationId,
+      userId: params.actorUserId,
+      userName: params.actorUserName,
+      action: `${params.eventType === 'check_out' ? 'Check-out' : 'Check-in'} SMS failed`,
       entityType: 'sms_notification',
       entityId: failedRow.id,
-      referenceText: `${stu.fullName} · Missing/invalid parent mobile`,
+      referenceText: `${params.studentName} · Missing/invalid ${params.recipientType} mobile`,
       verificationMethod: provider.toUpperCase(),
       result: 'Failed',
     });
 
-    return { triggered: true, notification: failedRow };
+    return { created: true, notification: failedRow };
   }
 
   const { formattedTime } = formatSmsDateTime(
-    input.eventTimestamp,
-    input.attendanceDate,
-    settings.countryCode || '+91'
+    params.eventTimestamp,
+    params.attendanceDate,
+    params.settings.countryCode || '+91'
   );
 
   const result = await dispatchSmsViaGateway({
     provider,
+    settings: params.settings,
     senderIdentity,
     recipientE164: phoneCheck.e164,
     recipientIndian10: phoneCheck.indian10,
-    messageBody,
-    eventType: input.eventType,
-    studentName: stu.fullName,
-    attendanceDate: input.attendanceDate,
+    messageBody: params.messageBody,
+    eventType: params.eventType,
+    studentName: params.studentName,
+    attendanceDate: params.attendanceDate,
     formattedTime,
-    dltEntityId: settings.dltEntityId || '',
-    dltTemplateId,
-    idempotencyKey,
+    dltEntityId: params.settings.dltEntityId || '',
+    dltTemplateId: params.dltTemplateId,
+    idempotencyKey: params.idempotencyKey,
   });
 
   const now = new Date();
@@ -839,36 +1345,251 @@ export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInpu
     .where(eq(smsNotifications.id, pendingRow.id))
     .returning();
 
+  const eventLabel =
+    params.eventType === 'test'
+      ? 'Test SMS'
+      : params.eventType === 'check_in'
+        ? 'Check-in SMS'
+        : 'Check-out SMS';
+
   await logActivity({
-    organizationId: input.organizationId,
-    userId: input.actorUserId,
-    userName: input.actorUserName,
-    action:
-      input.eventType === 'check_in'
-        ? result.ok
-          ? 'Check-in SMS sent'
-          : 'Check-in SMS failed'
-        : result.ok
-          ? 'Check-out SMS sent'
-          : 'Check-out SMS failed',
+    organizationId: params.organizationId,
+    userId: params.actorUserId,
+    userName: params.actorUserName,
+    action: `${eventLabel} ${
+      result.status === 'pending' ? 'queued' : result.ok ? 'sent' : 'failed'
+    }`,
     entityType: 'sms_notification',
     entityId: finalRow.id,
-    referenceText: `${stu.fullName} → ${maskParentPhoneNumber(phoneCheck.e164)} (From ${senderIdentity})`,
+    referenceText: `${params.studentName} → ${params.recipientType.toUpperCase()} (${maskParentPhoneNumber(phoneCheck.e164)})`,
     verificationMethod: provider.toUpperCase(),
-    result: result.ok ? 'Success' : 'Failed',
+    result:
+      result.status === 'pending'
+        ? 'Queued for Android SIM'
+        : result.ok
+          ? 'Success'
+          : 'Failed',
   });
 
   if (!result.ok) {
     await createNotification({
-      organizationId: input.organizationId,
+      organizationId: params.organizationId,
       userId: null,
       type: 'sms_failed',
-      title: `Parent ${input.eventType === 'check_in' ? 'Check-in' : 'Check-out'} SMS Failed`,
-      message: `Could not send SMS for ${stu.fullName} (${maskParentPhoneNumber(phoneCheck.e164)}): ${result.errorMessage}`,
+      title: `${params.recipientType === 'admin' ? 'Admin' : 'Parent'} ${eventLabel} Failed`,
+      message: `Could not send SMS for ${params.studentName} (${maskParentPhoneNumber(phoneCheck.e164)}): ${result.errorMessage}`,
     });
   }
 
-  return { triggered: true, notification: finalRow };
+  return { created: true, notification: finalRow };
+}
+
+export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInput): Promise<{
+  triggered: boolean;
+  duplicatePrevented?: boolean;
+  disabled?: boolean;
+  unverifiedSampleContact?: boolean;
+  gatewayOnline?: boolean;
+  notification?: typeof smsNotifications.$inferSelect;
+  adminNotification?: typeof smsNotifications.$inferSelect;
+}> {
+  await expireStaleAndroidSms(input.organizationId);
+  const settings = await getOrCreateSmsSettings(input.organizationId);
+  if (
+    !settings.enabled ||
+    (!settings.parentNotificationsEnabled && !settings.adminNotificationsEnabled)
+  ) {
+    return { triggered: false, disabled: true };
+  }
+
+  const [stu] = await db
+    .select({
+      id: students.id,
+      fullName: students.fullName,
+      rollNumber: students.rollNumber,
+      guardianName: students.guardianName,
+      guardianContact: students.guardianContact,
+      isSampleRecord: students.isSampleRecord,
+      contactVerified: students.contactVerified,
+      className: classes.name,
+      sectionName: divisions.name,
+    })
+    .from(students)
+    .leftJoin(classes, eq(students.classId, classes.id))
+    .leftJoin(divisions, eq(students.divisionId, divisions.id))
+    .where(
+      and(eq(students.id, input.studentId), eq(students.organizationId, input.organizationId))
+    )
+    .limit(1);
+
+  if (!stu) {
+    return { triggered: false };
+  }
+
+  const provider = (settings.gatewayProvider || 'android_sim') as SmsGatewayProvider;
+  const senderIdentity = resolveSenderIdentity(settings, provider);
+  const template =
+    input.eventType === 'check_in'
+      ? settings.checkInMessageTemplate || DEFAULT_CHECK_IN_TEMPLATE
+      : settings.checkOutMessageTemplate || DEFAULT_CHECK_OUT_TEMPLATE;
+  const dltTemplateId =
+    input.eventType === 'check_in'
+      ? settings.dltCheckInTemplateId || ''
+      : settings.dltCheckOutTemplateId || '';
+
+  const parentMessageBody = renderSmsMessage({
+    template,
+    studentName: stu.fullName,
+    className: stu.className || '',
+    sectionName: stu.sectionName || '',
+    rollNumber: stu.rollNumber,
+    attendanceDate: input.attendanceDate,
+    eventTimestamp: input.eventTimestamp,
+    senderId: senderIdentity,
+    countryCode: settings.countryCode || '+91',
+  });
+
+  let parentNotification: typeof smsNotifications.$inferSelect | undefined;
+  let adminNotification: typeof smsNotifications.$inferSelect | undefined;
+  let unverifiedSampleContact = false;
+  let duplicatePrevented = false;
+
+  // 1. Parent SMS Notification (independent preference + sample record safeguard)
+  if (settings.parentNotificationsEnabled) {
+    if (!stu.contactVerified || stu.isSampleRecord) {
+      unverifiedSampleContact = true;
+    } else {
+      const parentRes = await createAndDispatchSingleSms({
+        organizationId: input.organizationId,
+        settings,
+        studentId: stu.id,
+        studentName: stu.fullName,
+        className: stu.className || '',
+        sectionName: stu.sectionName || '',
+        rollNumber: stu.rollNumber,
+        attendanceRecordId: input.attendanceRecordId,
+        attendanceDate: input.attendanceDate,
+        eventType: input.eventType,
+        recipientType: 'parent',
+        rawPhone: stu.guardianContact || '',
+        messageBody: parentMessageBody,
+        dltTemplateId,
+        idempotencyKey: `${input.organizationId}:${stu.id}:${input.attendanceDate}:${input.eventType}:parent`,
+        eventTimestamp: input.eventTimestamp,
+        actorUserId: input.actorUserId,
+        actorUserName: input.actorUserName,
+      });
+      if (parentRes.duplicatePrevented) duplicatePrevented = true;
+      parentNotification = parentRes.notification;
+    }
+  }
+
+  // 2. Admin Mobile Notification (independent preference)
+  if (settings.adminNotificationsEnabled && settings.adminMobileNumber.trim()) {
+    const { formattedDate, formattedTime } = formatSmsDateTime(
+      input.eventTimestamp,
+      input.attendanceDate,
+      settings.countryCode || '+91'
+    );
+    const classShort = [
+      (stu.className || '').replace(/^class\s+/i, '').trim() || stu.className || '',
+      (stu.sectionName || '').replace(/^section\s+/i, '').trim() || stu.sectionName || '',
+    ]
+      .filter(Boolean)
+      .join(' - ');
+    const adminMessageBody = `[Admin Alert] ${stu.fullName}${
+      classShort ? ` (Class ${classShort})` : ''
+    } has ${
+      input.eventType === 'check_in' ? 'checked in' : 'checked out'
+    } at ${formattedTime} on ${formattedDate}.`;
+
+    const adminRes = await createAndDispatchSingleSms({
+      organizationId: input.organizationId,
+      settings,
+      studentId: stu.id,
+      studentName: stu.fullName,
+      className: stu.className || '',
+      sectionName: stu.sectionName || '',
+      rollNumber: stu.rollNumber,
+      attendanceRecordId: input.attendanceRecordId,
+      attendanceDate: input.attendanceDate,
+      eventType: input.eventType,
+      recipientType: 'admin',
+      rawPhone: settings.adminMobileNumber,
+      messageBody: adminMessageBody,
+      dltTemplateId,
+      idempotencyKey: `${input.organizationId}:${stu.id}:${input.attendanceDate}:${input.eventType}:admin`,
+      eventTimestamp: input.eventTimestamp,
+      actorUserId: input.actorUserId,
+      actorUserName: input.actorUserName,
+    });
+    if (adminRes.duplicatePrevented && !parentNotification) duplicatePrevented = true;
+    adminNotification = adminRes.notification;
+  }
+
+  const gatewayOnline =
+    provider === 'android_sim' ? computeAndroidGatewayStatus(settings).online : true;
+
+  return {
+    triggered: Boolean(parentNotification || adminNotification),
+    duplicatePrevented: !parentNotification && !adminNotification && duplicatePrevented,
+    unverifiedSampleContact: unverifiedSampleContact || undefined,
+    gatewayOnline,
+    notification: parentNotification,
+    adminNotification,
+  };
+}
+
+export async function sendAdminTestSms(params: {
+  organizationId: number;
+  actorUserId: number;
+  actorUserName: string;
+}) {
+  await expireStaleAndroidSms(params.organizationId);
+  const settings = await getOrCreateSmsSettings(params.organizationId);
+  const adminCheck = normalizeParentPhoneNumber(
+    settings.adminMobileNumber,
+    settings.countryCode || '+91',
+    'Admin mobile number'
+  );
+  if (!adminCheck.valid) {
+    throw new ValidationError(
+      `${adminCheck.reason} Enter and save a valid Admin Mobile Number first.`,
+      400
+    );
+  }
+
+  const now = new Date();
+  const dateStr = todayIsoDate();
+  const { formattedTime } = formatSmsDateTime(now, dateStr, settings.countryCode || '+91');
+  const messageBody = `DataPilot SMS Test: Personal SIM Gateway check at ${formattedTime} on ${dateStr}.`;
+
+  const res = await createAndDispatchSingleSms({
+    organizationId: params.organizationId,
+    settings,
+    studentId: null,
+    studentName: 'Admin Gateway Test',
+    className: '',
+    sectionName: '',
+    rollNumber: 'TEST',
+    attendanceRecordId: null,
+    attendanceDate: dateStr,
+    eventType: 'test',
+    recipientType: 'admin',
+    rawPhone: adminCheck.e164,
+    messageBody,
+    dltTemplateId: '',
+    idempotencyKey: `test:${params.organizationId}:${now.getTime()}:${crypto.randomUUID()}`,
+    eventTimestamp: now,
+    actorUserId: params.actorUserId,
+    actorUserName: params.actorUserName,
+  });
+
+  if (!res.notification) {
+    throw new ValidationError('Failed to create test SMS notification', 500);
+  }
+
+  return res.notification;
 }
 
 export async function retryFailedSmsNotification(params: {
@@ -877,6 +1598,8 @@ export async function retryFailedSmsNotification(params: {
   actorUserId: number;
   actorUserName: string;
 }) {
+  await expireStaleAndroidSms(params.organizationId);
+
   const [existing] = await db
     .select()
     .from(smsNotifications)
@@ -898,13 +1621,13 @@ export async function retryFailedSmsNotification(params: {
     );
   }
 
-  // Atomic transition from 'failed' -> 'pending' to prevent concurrent duplicate retries
   const claimed = await db
     .update(smsNotifications)
     .set({
       status: 'pending',
       attemptCount: existing.attemptCount + 1,
       errorMessage: '',
+      claimedAt: null,
       updatedAt: new Date(),
     })
     .where(
@@ -921,90 +1644,119 @@ export async function retryFailedSmsNotification(params: {
   }
 
   const settings = await getOrCreateSmsSettings(params.organizationId);
-  const [stu] = await db
-    .select({
-      id: students.id,
-      fullName: students.fullName,
-      rollNumber: students.rollNumber,
-      guardianContact: students.guardianContact,
-      isSampleRecord: students.isSampleRecord,
-      contactVerified: students.contactVerified,
-    })
-    .from(students)
-    .where(
-      and(eq(students.id, existing.studentId), eq(students.organizationId, params.organizationId))
-    )
-    .limit(1);
-
-  if (!stu) {
-    const [failedRow] = await db
-      .update(smsNotifications)
-      .set({
-        status: 'failed',
-        errorMessage: 'Linked student record no longer exists.',
-        updatedAt: new Date(),
-      })
-      .where(eq(smsNotifications.id, existing.id))
-      .returning();
-    return failedRow;
-  }
-
-  if (!stu.contactVerified || stu.isSampleRecord) {
-    const [failedRow] = await db
-      .update(smsNotifications)
-      .set({
-        status: 'failed',
-        errorMessage:
-          'Automatic SMS is paused until this student’s parent contact number is replaced and verified by an administrator.',
-        updatedAt: new Date(),
-      })
-      .where(eq(smsNotifications.id, existing.id))
-      .returning();
-    return failedRow;
-  }
-
-  const provider = (settings.gatewayProvider || 'msg91') as SmsGatewayProvider;
-  const senderIdentity =
-    provider === 'twilio' && process.env.TWILIO_FROM_NUMBER?.trim()
-      ? process.env.TWILIO_FROM_NUMBER.trim()
-      : settings.senderId;
-
+  const provider = (settings.gatewayProvider || 'android_sim') as SmsGatewayProvider;
+  const senderIdentity = resolveSenderIdentity(settings, provider);
+  const recipientType = (existing.recipientType || 'parent') as SmsRecipientType;
   const eventType = existing.eventType as SmsEventType;
-  const template =
-    eventType === 'check_in'
-      ? settings.checkInMessageTemplate || DEFAULT_CHECK_IN_TEMPLATE
-      : settings.checkOutMessageTemplate || DEFAULT_CHECK_OUT_TEMPLATE;
-  const dltTemplateId =
-    eventType === 'check_in'
-      ? settings.dltCheckInTemplateId || ''
-      : settings.dltCheckOutTemplateId || '';
 
-  const messageBody = renderSmsMessage({
-    template,
-    studentName: stu.fullName,
-    rollNumber: stu.rollNumber,
-    attendanceDate: existing.attendanceDate,
-    eventTimestamp: existing.eventTimestamp,
-    senderId: senderIdentity,
-    countryCode: settings.countryCode || '+91',
-  });
+  let targetRawPhone = settings.adminMobileNumber;
+  let studentName = 'Admin Gateway Test';
+  let className = '';
+  let sectionName = '';
+  let rollNumber = 'TEST';
+
+  if (existing.studentId) {
+    const [stu] = await db
+      .select({
+        id: students.id,
+        fullName: students.fullName,
+        rollNumber: students.rollNumber,
+        guardianContact: students.guardianContact,
+        isSampleRecord: students.isSampleRecord,
+        contactVerified: students.contactVerified,
+        className: classes.name,
+        sectionName: divisions.name,
+      })
+      .from(students)
+      .leftJoin(classes, eq(students.classId, classes.id))
+      .leftJoin(divisions, eq(students.divisionId, divisions.id))
+      .where(
+        and(eq(students.id, existing.studentId), eq(students.organizationId, params.organizationId))
+      )
+      .limit(1);
+
+    if (!stu) {
+      const [failedRow] = await db
+        .update(smsNotifications)
+        .set({
+          status: 'failed',
+          errorMessage: 'Linked student record no longer exists.',
+          updatedAt: new Date(),
+        })
+        .where(eq(smsNotifications.id, existing.id))
+        .returning();
+      return failedRow;
+    }
+
+    if (recipientType === 'parent' && (!stu.contactVerified || stu.isSampleRecord)) {
+      const [failedRow] = await db
+        .update(smsNotifications)
+        .set({
+          status: 'failed',
+          errorMessage:
+            'Automatic SMS is paused until this student’s parent contact number is replaced and verified by an administrator.',
+          updatedAt: new Date(),
+        })
+        .where(eq(smsNotifications.id, existing.id))
+        .returning();
+      return failedRow;
+    }
+
+    studentName = stu.fullName;
+    className = stu.className || '';
+    sectionName = stu.sectionName || '';
+    rollNumber = stu.rollNumber;
+    if (recipientType === 'parent') {
+      targetRawPhone = stu.guardianContact || '';
+    }
+  }
+
+  let messageBody = existing.messageBody;
+  let dltTemplateId = '';
+  if (eventType === 'check_in' || eventType === 'check_out') {
+    dltTemplateId =
+      eventType === 'check_in'
+        ? settings.dltCheckInTemplateId || ''
+        : settings.dltCheckOutTemplateId || '';
+
+    if (recipientType === 'parent') {
+      const template =
+        eventType === 'check_in'
+          ? settings.checkInMessageTemplate || DEFAULT_CHECK_IN_TEMPLATE
+          : settings.checkOutMessageTemplate || DEFAULT_CHECK_OUT_TEMPLATE;
+      messageBody = renderSmsMessage({
+        template,
+        studentName,
+        className,
+        sectionName,
+        rollNumber,
+        attendanceDate: existing.attendanceDate,
+        eventTimestamp: existing.eventTimestamp,
+        senderId: senderIdentity,
+        countryCode: settings.countryCode || '+91',
+      });
+    }
+  }
 
   const phoneCheck = normalizeParentPhoneNumber(
-    stu.guardianContact,
-    settings.countryCode || '+91'
+    targetRawPhone,
+    settings.countryCode || '+91',
+    recipientType === 'admin' ? 'Admin mobile number' : 'Registered parent/guardian mobile number'
   );
 
   if (!phoneCheck.valid) {
     const [failedRow] = await db
       .update(smsNotifications)
       .set({
-        recipientPhone: sanitizeText(stu.guardianContact, 40),
+        recipientPhone: sanitizeText(targetRawPhone, 40),
         senderIdentity,
         messageBody,
         gatewayProvider: provider,
         dltTemplateId,
         status: 'failed',
-        errorMessage: `${phoneCheck.reason} Update the student record with a valid parent/guardian mobile number.`,
+        errorMessage: `${phoneCheck.reason} Update the ${
+          recipientType === 'admin' ? 'Admin SMS settings' : 'student record'
+        } with a valid mobile number.`,
         updatedAt: new Date(),
       })
       .where(eq(smsNotifications.id, existing.id))
@@ -1020,12 +1772,13 @@ export async function retryFailedSmsNotification(params: {
 
   const result = await dispatchSmsViaGateway({
     provider,
+    settings,
     senderIdentity,
     recipientE164: phoneCheck.e164,
     recipientIndian10: phoneCheck.indian10,
     messageBody,
     eventType,
-    studentName: stu.fullName,
+    studentName,
     attendanceDate: existing.attendanceDate,
     formattedTime,
     dltEntityId: settings.dltEntityId || '',
@@ -1057,12 +1810,19 @@ export async function retryFailedSmsNotification(params: {
     organizationId: params.organizationId,
     userId: params.actorUserId,
     userName: params.actorUserName,
-    action: `Retried ${eventType === 'check_in' ? 'Check-in' : 'Check-out'} SMS`,
+    action: `Retried ${
+      eventType === 'test' ? 'Test' : eventType === 'check_in' ? 'Check-in' : 'Check-out'
+    } SMS`,
     entityType: 'sms_notification',
     entityId: updatedRow.id,
-    referenceText: `${stu.fullName} → ${maskParentPhoneNumber(phoneCheck.e164)} (Attempt #${updatedRow.attemptCount})`,
+    referenceText: `${studentName} → ${maskParentPhoneNumber(phoneCheck.e164)} (Attempt #${updatedRow.attemptCount})`,
     verificationMethod: provider.toUpperCase(),
-    result: result.ok ? 'Success' : 'Failed',
+    result:
+      result.status === 'pending'
+        ? 'Queued for Android SIM'
+        : result.ok
+          ? 'Success'
+          : 'Failed',
   });
 
   return updatedRow;
@@ -1075,6 +1835,8 @@ export async function listSmsNotificationsWithStudents(params: {
   date?: string;
   search?: string;
 }) {
+  await expireStaleAndroidSms(params.organizationId);
+
   const rows = await db
     .select({
       id: smsNotifications.id,
@@ -1084,6 +1846,7 @@ export async function listSmsNotificationsWithStudents(params: {
       attendanceRecordId: smsNotifications.attendanceRecordId,
       attendanceDate: smsNotifications.attendanceDate,
       eventType: smsNotifications.eventType,
+      recipientType: smsNotifications.recipientType,
       recipientPhone: smsNotifications.recipientPhone,
       senderIdentity: smsNotifications.senderIdentity,
       messageBody: smsNotifications.messageBody,
@@ -1099,22 +1862,32 @@ export async function listSmsNotificationsWithStudents(params: {
       createdAt: smsNotifications.createdAt,
     })
     .from(smsNotifications)
-    .innerJoin(students, eq(smsNotifications.studentId, students.id))
+    .leftJoin(students, eq(smsNotifications.studentId, students.id))
     .where(eq(smsNotifications.organizationId, params.organizationId))
     .orderBy(desc(smsNotifications.createdAt))
     .limit(250);
 
+  const normalizedRows = rows.map((r) => ({
+    ...r,
+    studentId: r.studentId || 0,
+    attendanceRecordId: r.attendanceRecordId || 0,
+    studentName: r.studentName || (r.eventType === 'test' ? 'Admin Gateway Test' : 'Student'),
+    rollNumber: r.rollNumber || (r.eventType === 'test' ? 'TEST' : '—'),
+    recipientType: (r.recipientType || 'parent') as SmsRecipientType,
+  }));
+
   const summary = {
-    total: rows.length,
-    checkInCount: rows.filter((r) => r.eventType === 'check_in').length,
-    checkOutCount: rows.filter((r) => r.eventType === 'check_out').length,
-    sent: rows.filter((r) => r.status === 'sent').length,
-    delivered: rows.filter((r) => r.status === 'delivered').length,
-    failed: rows.filter((r) => r.status === 'failed').length,
-    pending: rows.filter((r) => r.status === 'pending').length,
+    total: normalizedRows.length,
+    checkInCount: normalizedRows.filter((r) => r.eventType === 'check_in').length,
+    checkOutCount: normalizedRows.filter((r) => r.eventType === 'check_out').length,
+    sent: normalizedRows.filter((r) => r.status === 'sent').length,
+    delivered: normalizedRows.filter((r) => r.status === 'delivered').length,
+    failed: normalizedRows.filter((r) => r.status === 'failed').length,
+    pending: normalizedRows.filter((r) => r.status === 'pending').length,
+    sending: normalizedRows.filter((r) => r.status === 'sending').length,
   };
 
-  let filtered = rows;
+  let filtered = normalizedRows;
   if (params.eventType && params.eventType !== 'all') {
     filtered = filtered.filter((r) => r.eventType === params.eventType);
   }
@@ -1141,4 +1914,268 @@ export async function listSmsNotificationsWithStudents(params: {
       recipientPhone: r.recipientPhone ? maskParentPhoneNumber(r.recipientPhone) : '',
     })),
   };
+}
+
+// =========================================================================
+// Android Personal SIM Gateway Agent (Heartbeat / Atomic Poll / Status Report)
+// =========================================================================
+
+export async function generateAndroidGatewayToken(params: {
+  organizationId: number;
+  actorUserId: number;
+  actorUserName: string;
+}) {
+  const settings = await getOrCreateSmsSettings(params.organizationId);
+  const rawToken = `dp_sim_${crypto.randomBytes(24).toString('base64url')}`;
+  const tokenHash = sha256(rawToken);
+
+  const [updated] = await db
+    .update(smsSettings)
+    .set({
+      androidGatewayTokenHash: tokenHash,
+      androidGatewayLastError: '',
+      updatedByUserId: params.actorUserId,
+      updatedAt: new Date(),
+    })
+    .where(eq(smsSettings.id, settings.id))
+    .returning();
+
+  await logActivity({
+    organizationId: params.organizationId,
+    userId: params.actorUserId,
+    userName: params.actorUserName,
+    action: 'Android SIM gateway key generated',
+    entityType: 'sms_settings',
+    entityId: updated.id,
+    referenceText: 'Rotated organization Android SMS gateway device key',
+    result: 'Success',
+  });
+
+  return {
+    gatewayKey: rawToken,
+    settings: serializeSmsSettings(updated),
+  };
+}
+
+export async function authenticateAndroidGatewayDevice(
+  rawToken: string,
+  requestedOrgId?: number
+): Promise<SmsSettingsRow | null> {
+  const token = rawToken.trim();
+  if (!token) return null;
+
+  const incomingHash = sha256(token);
+  const allSettings = await db.select().from(smsSettings);
+  for (const row of allSettings) {
+    if (!row.androidGatewayTokenHash) continue;
+    const storedBuf = Buffer.from(row.androidGatewayTokenHash);
+    const incomingBuf = Buffer.from(incomingHash);
+    if (storedBuf.length === incomingBuf.length && crypto.timingSafeEqual(storedBuf, incomingBuf)) {
+      return row;
+    }
+  }
+
+  const envToken = process.env.ANDROID_SMS_GATEWAY_TOKEN?.trim();
+  if (envToken) {
+    const a = Buffer.from(token);
+    const b = Buffer.from(envToken);
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      const targetOrgId = requestedOrgId && requestedOrgId > 0 ? requestedOrgId : 1;
+      return getOrCreateSmsSettings(targetOrgId);
+    }
+  }
+
+  return null;
+}
+
+export async function recordAndroidGatewayHeartbeat(params: {
+  settings: SmsSettingsRow;
+  deviceName?: string;
+  battery?: number | null;
+  lastError?: string;
+}) {
+  const now = new Date();
+  const [updated] = await db
+    .update(smsSettings)
+    .set({
+      androidGatewayLastSeenAt: now,
+      ...(params.deviceName ? { androidGatewayDeviceName: sanitizeText(params.deviceName, 80) } : {}),
+      ...(typeof params.battery === 'number' && params.battery >= 0 && params.battery <= 100
+        ? { androidGatewayBattery: Math.round(params.battery) }
+        : {}),
+      androidGatewayLastError: params.lastError ? sanitizeText(params.lastError, 300) : '',
+      updatedAt: now,
+    })
+    .where(eq(smsSettings.id, params.settings.id))
+    .returning();
+
+  return serializeSmsSettings(updated);
+}
+
+export async function pollPendingAndroidSms(params: {
+  settings: SmsSettingsRow;
+  deviceName?: string;
+  battery?: number | null;
+  limit?: number;
+}) {
+  await expireStaleAndroidSms(params.settings.organizationId);
+  await recordAndroidGatewayHeartbeat({
+    settings: params.settings,
+    deviceName: params.deviceName,
+    battery: params.battery,
+  });
+
+  const maxBatch = Math.min(Math.max(params.limit || 10, 1), 25);
+  const candidates = await db
+    .select({ id: smsNotifications.id })
+    .from(smsNotifications)
+    .where(
+      and(
+        eq(smsNotifications.organizationId, params.settings.organizationId),
+        eq(smsNotifications.gatewayProvider, 'android_sim'),
+        eq(smsNotifications.status, 'pending')
+      )
+    )
+    .orderBy(asc(smsNotifications.createdAt))
+    .limit(maxBatch);
+
+  if (candidates.length === 0) {
+    return [];
+  }
+
+  const now = new Date();
+  const claimedRows: Array<{
+    id: number;
+    to: string;
+    message: string;
+    eventType: string;
+    recipientType: string;
+    attendanceDate: string;
+    idempotencyKey: string;
+  }> = [];
+
+  for (const c of candidates) {
+    const claimed = await db
+      .update(smsNotifications)
+      .set({
+        status: 'sending',
+        claimedAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(smsNotifications.id, c.id),
+          eq(smsNotifications.organizationId, params.settings.organizationId),
+          eq(smsNotifications.status, 'pending')
+        )
+      )
+      .returning();
+
+    if (claimed.length > 0) {
+      const row = claimed[0];
+      claimedRows.push({
+        id: row.id,
+        to: row.recipientPhone,
+        message: row.messageBody,
+        eventType: row.eventType,
+        recipientType: row.recipientType,
+        attendanceDate: row.attendanceDate,
+        idempotencyKey: row.idempotencyKey,
+      });
+    }
+  }
+
+  return claimedRows;
+}
+
+export async function reportAndroidSmsOutcome(params: {
+  settings: SmsSettingsRow;
+  notificationId: number;
+  status: 'sent' | 'delivered' | 'failed';
+  providerMessageId?: string;
+  errorMessage?: string;
+  deviceName?: string;
+}) {
+  const cleanErr = sanitizeText(params.errorMessage, 300);
+  await recordAndroidGatewayHeartbeat({
+    settings: params.settings,
+    deviceName: params.deviceName,
+    lastError: params.status === 'failed' ? cleanErr : '',
+  });
+
+  const [existing] = await db
+    .select()
+    .from(smsNotifications)
+    .where(
+      and(
+        eq(smsNotifications.id, params.notificationId),
+        eq(smsNotifications.organizationId, params.settings.organizationId),
+        eq(smsNotifications.gatewayProvider, 'android_sim')
+      )
+    )
+    .limit(1);
+
+  if (!existing) {
+    throw new ValidationError('SMS notification not found for this gateway organization', 404);
+  }
+
+  const allowedCurrentStatuses =
+    params.status === 'delivered'
+      ? ['pending', 'sending', 'sent']
+      : ['pending', 'sending'];
+
+  const now = new Date();
+  const updated = await db
+    .update(smsNotifications)
+    .set({
+      status: params.status,
+      providerMessageId: sanitizeText(params.providerMessageId, 160) || existing.providerMessageId,
+      errorMessage: params.status === 'failed' ? cleanErr || 'Android SIM send failed' : '',
+      providerResponse:
+        params.status === 'failed'
+          ? cleanErr || 'Failed on Android SIM device'
+          : `Confirmed ${params.status} by Android SIM gateway`,
+      sentAt:
+        params.status === 'sent' || params.status === 'delivered'
+          ? existing.sentAt || now
+          : existing.sentAt,
+      deliveredAt: params.status === 'delivered' ? now : existing.deliveredAt,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(smsNotifications.id, existing.id),
+        inArray(smsNotifications.status, allowedCurrentStatuses)
+      )
+    )
+    .returning();
+
+  if (updated.length === 0) {
+    return existing;
+  }
+
+  const row = updated[0];
+  await logActivity({
+    organizationId: params.settings.organizationId,
+    userId: null,
+    userName: params.deviceName || 'Android SIM Gateway',
+    action: `Android SIM SMS ${params.status}`,
+    entityType: 'sms_notification',
+    entityId: row.id,
+    referenceText: `${maskParentPhoneNumber(row.recipientPhone)} (${row.eventType})`,
+    verificationMethod: 'ANDROID_SIM',
+    result: params.status === 'failed' ? 'Failed' : 'Success',
+  });
+
+  if (params.status === 'failed') {
+    await createNotification({
+      organizationId: params.settings.organizationId,
+      userId: null,
+      type: 'sms_failed',
+      title: 'Android SIM SMS Delivery Failed',
+      message: `Android gateway reported failure for ${maskParentPhoneNumber(row.recipientPhone)}: ${row.errorMessage}`,
+    });
+  }
+
+  return row;
 }
