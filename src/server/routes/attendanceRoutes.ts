@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
-import { db } from '../../db/index.ts';
+import { db, getSqliteClient } from '../../db/index.ts';
 import {
   attendanceRecords,
   attendanceSessions,
@@ -8,7 +8,6 @@ import {
   divisions,
   manualIdVerifications,
   organizations,
-  photoVerificationRecords,
   studentPhotos,
   studentQrPasses,
   students,
@@ -737,6 +736,7 @@ router.post('/bulk', requireRole('admin', 'teacher'), sensitiveMutationLimiter, 
 
 // STEP 2 OF PHOTO VERIFICATION: Verify QR Pass ONLY (DO NOT MARK ATTENDANCE!)
 router.post('/qr/verify', requireRole('admin', 'teacher'), sensitiveMutationLimiter, async (req: AuthRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const authUser = req.authUser!;
     const { token, attendanceDate } = req.body || {};
@@ -822,6 +822,7 @@ router.post('/qr/verify', requireRole('admin', 'teacher'), sensitiveMutationLimi
         divisionName: divisions.name,
         admissionNumber: students.admissionNumber,
         photoConsent: students.photoConsent,
+        isActive: students.isActive,
       })
       .from(students)
       .innerJoin(classes, eq(students.classId, classes.id))
@@ -831,6 +832,12 @@ router.post('/qr/verify', requireRole('admin', 'teacher'), sensitiveMutationLimi
 
     if (!stu) {
       return res.status(404).json({ error: 'Student record linked to QR pass not found' });
+    }
+
+    if (!stu.isActive) {
+      return res.status(400).json({
+        error: 'This student account is inactive and cannot be checked in.',
+      });
     }
 
     const allowed = await canTeacherAccessClassDivision(authUser, stu.classId, stu.divisionId);
@@ -859,6 +866,16 @@ router.post('/qr/verify', requireRole('admin', 'teacher'), sensitiveMutationLimi
         alreadyCheckedOut: true,
         checkInTime: existingAttendance.checkInTime,
         checkOutTime: existingAttendance.checkOutTime,
+        student: {
+          id: stu.id,
+          studentCode: stu.studentCode,
+          fullName: stu.fullName,
+          rollNumber: stu.rollNumber,
+          classId: stu.classId,
+          className: stu.className,
+          divisionId: stu.divisionId,
+          divisionName: stu.divisionName,
+        },
       });
     }
 
@@ -943,6 +960,7 @@ router.post('/qr/verify', requireRole('admin', 'teacher'), sensitiveMutationLimi
 
 // STEP 5 OF PHOTO VERIFICATION: Confirm Identity & Mark Present OR Reject / Not Verified
 router.post('/verify-photo', requireRole('admin', 'teacher'), sensitiveMutationLimiter, async (req: AuthRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const authUser = req.authUser!;
     const {
@@ -952,8 +970,10 @@ router.post('/verify-photo', requireRole('admin', 'teacher'), sensitiveMutationL
       livePhotoData,
       result,
       rejectionReason,
+      continuousMode,
     } = req.body || {};
 
+    const isContinuousMode = continuousMode === true;
     const parsedStudentId = parsePositiveInt(studentId, 'studentId');
     const parsedQrPassId = parseOptionalPositiveInt(qrPassId, 'qrPassId');
     const validResult = parseEnum(result, ['confirmed', 'rejected'] as const, 'verification result');
@@ -969,6 +989,9 @@ router.post('/verify-photo', requireRole('admin', 'teacher'), sensitiveMutationL
       )
       .limit(1);
     if (!stu) return res.status(404).json({ error: 'Student not found' });
+    if (!stu.isActive) {
+      return res.status(400).json({ error: 'This student account is inactive.' });
+    }
 
     const allowed = await canTeacherAccessClassDivision(authUser, stu.classId, stu.divisionId);
     if (!allowed) {
@@ -998,6 +1021,11 @@ router.post('/verify-photo', requireRole('admin', 'teacher'), sensitiveMutationL
         .from(teachers)
         .where(eq(teachers.id, authUser.teacherId))
         .limit(1);
+      if (teacherRow && isContinuousMode && !teacherRow.canScanQr) {
+        return res.status(403).json({
+          error: 'QR scanning permission is disabled for your account',
+        });
+      }
       if (teacherRow && !teacherRow.canManualVerify) {
         return res.status(403).json({
           error: 'Your account does not have permission to confirm or reject photo verifications',
@@ -1005,17 +1033,24 @@ router.post('/verify-photo', requireRole('admin', 'teacher'), sensitiveMutationL
       }
     }
 
-    await db.insert(photoVerificationRecords).values({
-      organizationId: authUser.organizationId,
-      studentId: stu.id,
-      attendanceDate: dateParam,
-      qrPassId: parsedQrPassId,
-      livePhotoData: validPhoto.dataUri,
-      verificationResult: validResult,
-      rejectionReason: cleanRejectionReason,
-      verifiedByUserId: authUser.id,
-      teacherId: authUser.teacherId,
-    });
+    const [org] = await db
+      .select({ settings: organizations.settings })
+      .from(organizations)
+      .where(eq(organizations.id, authUser.organizationId))
+      .limit(1);
+    const requirePhotoConsent = org?.settings?.requirePhotoConsent !== false;
+    if (validResult === 'confirmed' && requirePhotoConsent && !stu.photoConsent) {
+      return res.status(403).json({
+        error:
+          'Photo consent is not on file for this student. Attendance was not marked Present. Ask an administrator to record consent first.',
+        missingPhotoConsent: true,
+      });
+    }
+
+    const commaIdx = validPhoto.dataUri.indexOf(',');
+    const photoSizeBytes =
+      commaIdx >= 0 ? Buffer.from(validPhoto.dataUri.slice(commaIdx + 1), 'base64').length : 0;
+    const photoContentHash = sha256(validPhoto.dataUri);
 
     const session = await ensureAttendanceSession(
       authUser.organizationId,
@@ -1025,55 +1060,180 @@ router.post('/verify-photo', requireRole('admin', 'teacher'), sensitiveMutationL
       authUser.id
     );
 
-    if (validResult === 'confirmed') {
-      const checkInTime = new Date();
-      const [record] = await db
-        .insert(attendanceRecords)
-        .values({
-          organizationId: authUser.organizationId,
-          sessionId: session.id,
-          studentId: stu.id,
-          classId: stu.classId,
-          divisionId: stu.divisionId,
-          attendanceDate: dateParam,
-          status: 'present',
-          checkInTime,
-          checkOutTime: null,
-          checkOutMethod: '',
-          checkOutByUserId: null,
-          verificationMethod: 'qr_photo_verification',
-          verificationStatus: 'verified',
-          markedByUserId: authUser.id,
-          teacherId: authUser.teacherId,
-          isDemo: stu.isDemo,
-          updatedAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: [attendanceRecords.studentId, attendanceRecords.attendanceDate],
-          set: {
-            status: 'present',
-            checkInTime,
-            checkOutTime: null,
-            checkOutMethod: '',
-            checkOutByUserId: null,
-            verificationMethod: 'qr_photo_verification',
-            verificationStatus: 'verified',
-            markedByUserId: authUser.id,
-            teacherId: authUser.teacherId,
-            updatedAt: new Date(),
-          },
-        })
-        .returning();
+    const sqlite = getSqliteClient();
+    const now = new Date();
+    const nowSec = Math.floor(now.getTime() / 1000);
+    const isDemoInt = stu.isDemo ? 1 : 0;
+    const rejectionNote = cleanRejectionReason || 'Visual photo mismatch';
+    const confirmNote = isContinuousMode ? 'Continuous QR check-in' : '';
 
+    type ExistingAttendanceRow = {
+      id: number;
+      status: string;
+      check_in_time: number | null;
+      check_out_time: number | null;
+    };
+
+    const txOutcome = sqlite.transaction(() => {
+      if (validResult === 'confirmed') {
+        const existing = sqlite
+          .prepare(
+            'SELECT id, status, check_in_time, check_out_time FROM attendance_records WHERE student_id = ? AND attendance_date = ? LIMIT 1'
+          )
+          .get(stu.id, dateParam) as ExistingAttendanceRow | undefined;
+
+        if (existing && existing.status === 'present' && existing.check_in_time != null) {
+          return { conflict: true as const, existing };
+        }
+      }
+
+      // Save verification photo FIRST inside the same transaction; if this fails, attendance is never marked Present.
+      const photoInsert = sqlite
+        .prepare(
+          `INSERT INTO photo_verification_records (
+            organization_id, student_id, attendance_date, qr_pass_id,
+            live_photo_data, size_bytes, content_hash,
+            verification_result, rejection_reason,
+            verified_by_user_id, teacher_id, verified_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          authUser.organizationId,
+          stu.id,
+          dateParam,
+          parsedQrPassId ?? null,
+          validPhoto.dataUri,
+          photoSizeBytes,
+          photoContentHash,
+          validResult,
+          cleanRejectionReason,
+          authUser.id,
+          authUser.teacherId ?? null,
+          nowSec
+        );
+
+      const photoRecordId = Number(photoInsert.lastInsertRowid);
+      if (!photoRecordId) {
+        throw new Error('Failed to store verification photo');
+      }
+
+      if (validResult === 'confirmed') {
+        sqlite
+          .prepare(
+            `INSERT INTO attendance_records (
+              organization_id, session_id, student_id, class_id, division_id,
+              attendance_date, status, check_in_time, check_out_time,
+              check_out_method, check_out_by_user_id,
+              verification_method, verification_status,
+              marked_by_user_id, teacher_id, notes, is_demo, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'present', ?, NULL, '', NULL, 'qr_photo_verification', 'verified', ?, ?, ?, ?, ?)
+            ON CONFLICT(student_id, attendance_date) DO UPDATE SET
+              status = 'present',
+              check_in_time = excluded.check_in_time,
+              check_out_time = NULL,
+              check_out_method = '',
+              check_out_by_user_id = NULL,
+              verification_method = 'qr_photo_verification',
+              verification_status = 'verified',
+              marked_by_user_id = excluded.marked_by_user_id,
+              teacher_id = excluded.teacher_id,
+              notes = excluded.notes,
+              updated_at = excluded.updated_at`
+          )
+          .run(
+            authUser.organizationId,
+            session.id,
+            stu.id,
+            stu.classId,
+            stu.divisionId,
+            dateParam,
+            nowSec,
+            authUser.id,
+            authUser.teacherId ?? null,
+            confirmNote,
+            isDemoInt,
+            nowSec
+          );
+      } else {
+        sqlite
+          .prepare(
+            `INSERT INTO attendance_records (
+              organization_id, session_id, student_id, class_id, division_id,
+              attendance_date, status, check_in_time, check_out_time,
+              check_out_method, check_out_by_user_id,
+              verification_method, verification_status,
+              marked_by_user_id, teacher_id, notes, is_demo, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'not_checked_in', NULL, NULL, '', NULL, 'qr_photo_verification', 'rejected', ?, ?, ?, ?, ?)
+            ON CONFLICT(student_id, attendance_date) DO UPDATE SET
+              status = 'not_checked_in',
+              check_in_time = NULL,
+              check_out_time = NULL,
+              check_out_method = '',
+              check_out_by_user_id = NULL,
+              verification_method = 'qr_photo_verification',
+              verification_status = 'rejected',
+              marked_by_user_id = excluded.marked_by_user_id,
+              teacher_id = excluded.teacher_id,
+              notes = excluded.notes,
+              updated_at = excluded.updated_at`
+          )
+          .run(
+            authUser.organizationId,
+            session.id,
+            stu.id,
+            stu.classId,
+            stu.divisionId,
+            dateParam,
+            authUser.id,
+            authUser.teacherId ?? null,
+            rejectionNote,
+            isDemoInt,
+            nowSec
+          );
+      }
+
+      const savedRow = sqlite
+        .prepare('SELECT id FROM attendance_records WHERE student_id = ? AND attendance_date = ? LIMIT 1')
+        .get(stu.id, dateParam) as { id: number } | undefined;
+
+      return { conflict: false as const, photoRecordId, attendanceRecordId: savedRow?.id ?? 0 };
+    }).immediate();
+
+    if (txOutcome.conflict) {
+      const alreadyCheckedOut = txOutcome.existing.check_out_time != null;
+      return res.status(409).json({
+        error: alreadyCheckedOut
+          ? `${stu.fullName} (Roll ${stu.rollNumber}) has already checked in and checked out for ${dateParam}.`
+          : `${stu.fullName} (Roll ${stu.rollNumber}) is already checked in for ${dateParam}.`,
+        alreadyCheckedIn: true,
+        alreadyCheckedOut,
+        checkInTime: txOutcome.existing.check_in_time
+          ? new Date(txOutcome.existing.check_in_time * 1000).toISOString()
+          : null,
+        checkOutTime: txOutcome.existing.check_out_time
+          ? new Date(txOutcome.existing.check_out_time * 1000).toISOString()
+          : null,
+      });
+    }
+
+    const [record] = await db
+      .select()
+      .from(attendanceRecords)
+      .where(eq(attendanceRecords.id, txOutcome.attendanceRecordId))
+      .limit(1);
+
+    if (validResult === 'confirmed') {
       await logActivity({
         organizationId: authUser.organizationId,
         userId: authUser.id,
         userName: authUser.fullName,
-        action: 'Attendance confirmed',
+        action: isContinuousMode ? 'Attendance confirmed (Continuous Scan)' : 'Attendance confirmed',
         entityType: 'attendance',
         entityId: record.id,
         referenceText: `${stu.fullName} (Roll ${stu.rollNumber}) · ${dateParam}`,
-        verificationMethod: 'QR + Visual Photo Verification',
+        verificationMethod: isContinuousMode
+          ? 'Continuous QR + Photo Capture'
+          : 'QR + Visual Photo Verification',
         result: 'Present',
       });
 
@@ -1082,7 +1242,7 @@ router.post('/verify-photo', requireRole('admin', 'teacher'), sensitiveMutationL
         userId: authUser.id,
         type: 'attendance_confirmed',
         title: 'Identity Verified & Checked In',
-        message: `${stu.fullName} (Roll ${stu.rollNumber}) verified visually and marked Present.`,
+        message: `${stu.fullName} (Roll ${stu.rollNumber}) verified with photo and marked Present.`,
       });
 
       let smsDispatch: Awaited<ReturnType<typeof triggerAttendanceParentSms>> | null = null;
@@ -1093,7 +1253,7 @@ router.post('/verify-photo', requireRole('admin', 'teacher'), sensitiveMutationL
           studentId: stu.id,
           attendanceDate: dateParam,
           eventType: 'check_in',
-          eventTimestamp: new Date(record.checkInTime || checkInTime),
+          eventTimestamp: new Date(record.checkInTime || now),
           actorUserId: authUser.id,
           actorUserName: authUser.fullName,
         });
@@ -1103,59 +1263,19 @@ router.post('/verify-photo', requireRole('admin', 'teacher'), sensitiveMutationL
 
       return res.json({
         status: 'present',
+        photoRecordId: txOutcome.photoRecordId,
         record,
         smsNotification: smsDispatch?.notification
-        ? {
-            ...smsDispatch.notification,
-            recipientPhone: smsDispatch.notification.recipientPhone
-              ? maskParentPhoneNumber(smsDispatch.notification.recipientPhone)
-              : '',
-          }
-        : null,
+          ? {
+              ...smsDispatch.notification,
+              recipientPhone: smsDispatch.notification.recipientPhone
+                ? maskParentPhoneNumber(smsDispatch.notification.recipientPhone)
+                : '',
+            }
+          : null,
         smsOutcome: buildSmsOutcome(smsDispatch),
       });
     } else {
-      // Rejected: DO NOT mark present! Keep as not_checked_in
-      const [record] = await db
-        .insert(attendanceRecords)
-        .values({
-          organizationId: authUser.organizationId,
-          sessionId: session.id,
-          studentId: stu.id,
-          classId: stu.classId,
-          divisionId: stu.divisionId,
-          attendanceDate: dateParam,
-          status: 'not_checked_in',
-          checkInTime: null,
-          checkOutTime: null,
-          checkOutMethod: '',
-          checkOutByUserId: null,
-          verificationMethod: 'qr_photo_verification',
-          verificationStatus: 'rejected',
-          markedByUserId: authUser.id,
-          teacherId: authUser.teacherId,
-          notes: cleanRejectionReason || 'Visual photo mismatch',
-          isDemo: stu.isDemo,
-          updatedAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: [attendanceRecords.studentId, attendanceRecords.attendanceDate],
-          set: {
-            status: 'not_checked_in',
-            checkInTime: null,
-            checkOutTime: null,
-            checkOutMethod: '',
-            checkOutByUserId: null,
-            verificationMethod: 'qr_photo_verification',
-            verificationStatus: 'rejected',
-            markedByUserId: authUser.id,
-            teacherId: authUser.teacherId,
-            notes: cleanRejectionReason || 'Visual photo mismatch',
-            updatedAt: new Date(),
-          },
-        })
-        .returning();
-
       await logActivity({
         organizationId: authUser.organizationId,
         userId: authUser.id,
@@ -1173,7 +1293,7 @@ router.post('/verify-photo', requireRole('admin', 'teacher'), sensitiveMutationL
         userId: authUser.id,
         type: 'verification_rejected',
         title: 'Identity Verification Rejected',
-        message: `${stu.fullName} (Roll ${stu.rollNumber}) was NOT marked present (${cleanRejectionReason || 'Visual mismatch'}).`,
+        message: `${stu.fullName} (Roll ${stu.rollNumber}) was NOT marked present (${rejectionNote}).`,
       });
 
       return res.json({ status: 'not_checked_in', record });
@@ -1341,6 +1461,7 @@ router.post('/manual-id-verify', requireRole('admin', 'teacher'), sensitiveMutat
 
 // Student Check-out (requires prior check-in, prevents duplicate check-outs, sends parent Check-out SMS after DB save)
 router.post('/checkout', requireRole('admin', 'teacher'), sensitiveMutationLimiter, async (req: AuthRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const authUser = req.authUser!;
     const { studentId, qrToken, attendanceDate, method } = req.body || {};
@@ -1401,6 +1522,9 @@ router.post('/checkout', requireRole('admin', 'teacher'), sensitiveMutationLimit
       )
       .limit(1);
     if (!stu) return res.status(404).json({ error: 'Student not found' });
+    if (!stu.isActive) {
+      return res.status(400).json({ error: 'This student account is inactive.' });
+    }
 
     const allowed = await canTeacherAccessClassDivision(authUser, stu.classId, stu.divisionId);
     if (!allowed) {
@@ -1453,6 +1577,7 @@ router.post('/checkout', requireRole('admin', 'teacher'), sensitiveMutationLimit
     if (updatedRows.length === 0) {
       return res.status(409).json({
         error: `${stu.fullName} has already checked out on ${dateParam}.`,
+        alreadyCheckedOut: true,
       });
     }
 
@@ -1513,6 +1638,49 @@ router.post('/checkout', requireRole('admin', 'teacher'), sensitiveMutationLimit
     }
     console.error('Check-out error:', err);
     res.status(500).json({ error: 'Failed to record check-out' });
+  }
+});
+
+// Admin-only retention cleanup: removes expired verification photos older than photoRetentionDays while preserving attendance records
+router.post('/photos/purge-expired', requireRole('admin'), sensitiveMutationLimiter, async (req: AuthRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const authUser = req.authUser!;
+    const [org] = await db
+      .select({ settings: organizations.settings })
+      .from(organizations)
+      .where(eq(organizations.id, authUser.organizationId))
+      .limit(1);
+
+    const rawRetention = Number(org?.settings?.photoRetentionDays ?? 365);
+    const retentionDays = Number.isFinite(rawRetention)
+      ? Math.min(3650, Math.max(30, Math.floor(rawRetention)))
+      : 365;
+    const cutoffMs = Date.now() - retentionDays * 86_400_000;
+    const cutoffSec = Math.floor(cutoffMs / 1000);
+    const cutoffDate = new Date(cutoffMs).toISOString().slice(0, 10);
+
+    const sqlite = getSqliteClient();
+    const result = sqlite
+      .prepare('DELETE FROM photo_verification_records WHERE organization_id = ? AND verified_at < ?')
+      .run(authUser.organizationId, cutoffSec);
+    const purgedCount = Number(result.changes || 0);
+
+    await logActivity({
+      organizationId: authUser.organizationId,
+      userId: authUser.id,
+      userName: authUser.fullName,
+      action: 'Expired verification photos purged',
+      entityType: 'photo_verification',
+      referenceText: `${purgedCount} photo(s) older than ${retentionDays} days (before ${cutoffDate})`,
+      verificationMethod: 'Retention Policy',
+      result: purgedCount > 0 ? 'Purged' : 'None Expired',
+    });
+
+    return res.json({ purgedCount, retentionDays, cutoffDate });
+  } catch (err) {
+    console.error('Purge expired verification photos error:', err);
+    return res.status(500).json({ error: 'Failed to purge expired verification photos' });
   }
 });
 

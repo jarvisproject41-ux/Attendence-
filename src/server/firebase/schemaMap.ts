@@ -1664,8 +1664,24 @@ export function mapFirestoreDocToSqliteRow(
         dlt_entity_id: clip(data.dltEntityId, 120),
         dlt_check_in_template_id: clip(data.dltCheckInTemplateId, 120),
         dlt_check_out_template_id: clip(data.dltCheckOutTemplateId, 120),
-        check_in_message_template: clip(data.checkInMessageTemplate, 1000),
-        check_out_message_template: clip(data.checkOutMessageTemplate, 1000),
+        check_in_message_template: (() => {
+          const val = clip(data.checkInMessageTemplate, 1000).trim();
+          return !val ||
+            ['check_in', 'check_out', 'checkin', 'checkout', 'check-in', 'check-out', 'test'].includes(
+              val.toLowerCase()
+            )
+            ? 'Dear Parent, your child {student_name} of Class {class} has checked in at {time} on {date}. - School Administration'
+            : val;
+        })(),
+        check_out_message_template: (() => {
+          const val = clip(data.checkOutMessageTemplate, 1000).trim();
+          return !val ||
+            ['check_in', 'check_out', 'checkin', 'checkout', 'check-in', 'check-out', 'test'].includes(
+              val.toLowerCase()
+            )
+            ? 'Dear Parent, your child {student_name} of Class {class} has checked out at {time} on {date}. - School Administration'
+            : val;
+        })(),
         updated_by_user_id: toOptInt(data.updatedByUserId) ?? null,
         updated_at: msToSqliteSec(data.sourceUpdatedAtMs, true) ?? nowSec,
       };

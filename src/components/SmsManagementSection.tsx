@@ -56,20 +56,41 @@ const PROVIDER_META: Record<
   },
 };
 
+const RAW_EVENT_IDENTIFIERS = new Set([
+  'check_in',
+  'check_out',
+  'checkin',
+  'checkout',
+  'check-in',
+  'check-out',
+  'test',
+]);
+
+function isRawEventIdentifier(value: string): boolean {
+  return RAW_EVENT_IDENTIFIERS.has(value.trim().toLowerCase());
+}
+
+function replacePreviewPlaceholder(template: string, name: string, value: string): string {
+  const pattern = new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}|\\{\\s*${name}\\s*\\}`, 'gi');
+  return template.replace(pattern, () => value);
+}
+
 function renderPreviewText(template: string, sampleTime: string): string {
   const sampleDate = new Date().toISOString().slice(0, 10);
-  const classVal = /\bclass\s+\{\{?class\}?\}/i.test(template) ? '10 - A' : 'Class 10 - A';
-  return template
-    .replaceAll('{{student_name}}', 'Aarav Sharma')
-    .replaceAll('{student_name}', 'Aarav Sharma')
-    .replaceAll('{{studentName}}', 'Aarav Sharma')
-    .replaceAll('{studentName}', 'Aarav Sharma')
-    .replaceAll('{{class}}', classVal)
-    .replaceAll('{class}', classVal)
-    .replaceAll('{{time}}', sampleTime)
-    .replaceAll('{time}', sampleTime)
-    .replaceAll('{{date}}', sampleDate)
-    .replaceAll('{date}', sampleDate);
+  const classVal = /\bclass\s+\{\{?\s*class\s*\}?\}/i.test(template) ? '10 - A' : 'Class 10 - A';
+  let output = template;
+  output = replacePreviewPlaceholder(output, 'student_name', 'Aarav Sharma');
+  output = replacePreviewPlaceholder(output, 'studentName', 'Aarav Sharma');
+  output = replacePreviewPlaceholder(output, 'class', classVal);
+  output = replacePreviewPlaceholder(output, 'className', 'Class 10');
+  output = replacePreviewPlaceholder(output, 'section', 'A');
+  output = replacePreviewPlaceholder(output, 'division', 'A');
+  output = replacePreviewPlaceholder(output, 'roll_number', '12');
+  output = replacePreviewPlaceholder(output, 'rollNumber', '12');
+  output = replacePreviewPlaceholder(output, 'time', sampleTime);
+  output = replacePreviewPlaceholder(output, 'date', sampleDate);
+  output = replacePreviewPlaceholder(output, 'senderId', 'School');
+  return output.trim();
 }
 
 export const SmsManagementSection: React.FC = () => {
@@ -125,38 +146,71 @@ export const SmsManagementSection: React.FC = () => {
     setCheckOutMessageTemplate(s.checkOutMessageTemplate);
   }, []);
 
+  const loadSmsSettings = useCallback(async () => {
+    const settingsRes = await apiRequest<{
+      settings: SmsSettings;
+      providerCredentialsConfigured: SmsProviderEnvStatus;
+    }>('/api/sms/settings');
+    setSettings(settingsRes.settings);
+    setEnvStatus(settingsRes.providerCredentialsConfigured);
+    hydrateForm(settingsRes.settings);
+  }, [hydrateForm]);
+
+  const loadSmsNotifications = useCallback(async () => {
+    const params = new URLSearchParams({
+      eventType: eventFilter,
+      status: statusFilter,
+      ...(search.trim() ? { search: search.trim() } : {}),
+    });
+    const listRes = await apiRequest<{
+      summary: SmsNotificationsSummary;
+      notifications: SmsNotificationItem[];
+    }>(`/api/sms/notifications?${params.toString()}`);
+    setSummary(listRes.summary);
+    setNotifications(listRes.notifications);
+  }, [eventFilter, statusFilter, search]);
+
   const loadSmsData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams({
-        eventType: eventFilter,
-        status: statusFilter,
-        ...(search.trim() ? { search: search.trim() } : {}),
-      });
-      const [settingsRes, listRes] = await Promise.all([
-        apiRequest<{ settings: SmsSettings; providerCredentialsConfigured: SmsProviderEnvStatus }>(
-          '/api/sms/settings'
-        ),
-        apiRequest<{ summary: SmsNotificationsSummary; notifications: SmsNotificationItem[] }>(
-          `/api/sms/notifications?${params.toString()}`
-        ),
-      ]);
-      setSettings(settingsRes.settings);
-      setEnvStatus(settingsRes.providerCredentialsConfigured);
-      hydrateForm(settingsRes.settings);
-      setSummary(listRes.summary);
-      setNotifications(listRes.notifications);
+      await Promise.all([loadSmsSettings(), loadSmsNotifications()]);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load SMS management data');
     } finally {
       setLoading(false);
     }
-  }, [eventFilter, statusFilter, search, hydrateForm]);
+  }, [loadSmsSettings, loadSmsNotifications]);
 
   useEffect(() => {
-    loadSmsData();
-  }, [loadSmsData]);
+    let active = true;
+    setLoading(true);
+    setError(null);
+    loadSmsSettings()
+      .catch((err: unknown) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : 'Failed to load SMS settings');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadSmsSettings]);
+
+  useEffect(() => {
+    let active = true;
+    loadSmsNotifications().catch((err: unknown) => {
+      if (active) {
+        setError(err instanceof Error ? err.message : 'Failed to load SMS notification history');
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadSmsNotifications]);
 
   const insertPlaceholder = (
     target: 'check_in' | 'check_out',
@@ -199,7 +253,7 @@ export const SmsManagementSection: React.FC = () => {
       });
       setSettings(res.settings);
       setEnvStatus(res.providerCredentialsConfigured);
-      hydrateForm(res.settings);
+      setEnabled(res.settings.enabled);
       setNotice(
         res.settings.enabled
           ? 'Automatic Check-in and Check-out SMS notifications enabled.'
@@ -214,8 +268,16 @@ export const SmsManagementSection: React.FC = () => {
 
   const handleSaveTemplates = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!checkInMessageTemplate.trim() || !checkOutMessageTemplate.trim()) {
+    const trimmedCheckIn = checkInMessageTemplate.trim();
+    const trimmedCheckOut = checkOutMessageTemplate.trim();
+    if (!trimmedCheckIn || !trimmedCheckOut) {
       setError('Both Check-in and Check-out SMS message templates are required.');
+      return;
+    }
+    if (isRawEventIdentifier(trimmedCheckIn) || isRawEventIdentifier(trimmedCheckOut)) {
+      setError(
+        'Message templates must contain full message text, not a raw event name like "check_in" or "check_out".'
+      );
       return;
     }
     setSavingTemplates(true);
@@ -228,13 +290,14 @@ export const SmsManagementSection: React.FC = () => {
       }>('/api/sms/settings', {
         method: 'PUT',
         body: JSON.stringify({
-          checkInMessageTemplate,
-          checkOutMessageTemplate,
+          checkInMessageTemplate: trimmedCheckIn,
+          checkOutMessageTemplate: trimmedCheckOut,
         }),
       });
       setSettings(res.settings);
       setEnvStatus(res.providerCredentialsConfigured);
-      hydrateForm(res.settings);
+      setCheckInMessageTemplate(res.settings.checkInMessageTemplate);
+      setCheckOutMessageTemplate(res.settings.checkOutMessageTemplate);
       setNotice(
         'Custom Check-in and Check-out SMS templates saved with dynamic student, class, date, and time fields.'
       );
@@ -292,7 +355,7 @@ export const SmsManagementSection: React.FC = () => {
         `/api/sms/notifications/${notificationId}/retry`,
         { method: 'POST' }
       );
-      await loadSmsData();
+      await loadSmsNotifications();
       if (res.notification.status === 'failed') {
         setError(`Retry failed: ${res.notification.errorMessage || 'Gateway error'}`);
       } else if (res.notification.status === 'pending') {

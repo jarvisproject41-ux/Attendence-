@@ -61,6 +61,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [saving, setSaving] = useState(false);
   const [rosterBusy, setRosterBusy] = useState(false);
   const [confirmClearRoster, setConfirmClearRoster] = useState(false);
+  const [purgingPhotos, setPurgingPhotos] = useState(false);
+  const [confirmPurgePhotos, setConfirmPurgePhotos] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -289,6 +291,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setError(err instanceof Error ? err.message : 'Failed to clear sample student records');
     } finally {
       setRosterBusy(false);
+    }
+  };
+
+  const handlePurgeExpiredPhotos = async () => {
+    setPurgingPhotos(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await apiRequest<{
+        purgedCount: number;
+        retentionDays: number;
+        cutoffDate: string;
+      }>('/api/attendance/photos/purge-expired', { method: 'POST' });
+      setConfirmPurgePhotos(false);
+      setMessage(
+        res.purgedCount > 0
+          ? `Removed ${res.purgedCount} expired verification photo(s) older than ${res.retentionDays} days (before ${res.cutoffDate}). Attendance records were preserved.`
+          : `No verification photos are older than ${res.retentionDays} days (before ${res.cutoffDate}).`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to purge expired verification photos');
+    } finally {
+      setPurgingPhotos(false);
     }
   };
 
@@ -534,6 +559,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="w-full h-9 px-3 text-sm font-mono border border-[#DCE5F5] rounded-xl focus:outline-none focus:border-[#5B8DEF]"
               />
             </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EDF2FC] bg-[#F8FAFF] px-3 py-2 text-xs text-[#64748B]">
+            <span>
+              Verification photos are restricted to authorized school staff and retained for{' '}
+              <strong className="font-semibold text-[#263247]">
+                {organization?.settings?.photoRetentionDays ?? settings.photoRetentionDays} days
+              </strong>
+              .
+            </span>
+            {confirmPurgePhotos ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={purgingPhotos}
+                  onClick={() => void handlePurgeExpiredPhotos()}
+                  className="h-8 px-3 rounded-lg bg-[#D64B4B] hover:bg-[#C03E3E] text-white font-semibold disabled:opacity-50"
+                >
+                  {purgingPhotos ? 'Removing...' : 'Confirm Purge'}
+                </button>
+                <button
+                  type="button"
+                  disabled={purgingPhotos}
+                  onClick={() => setConfirmPurgePhotos(false)}
+                  className="h-8 px-2.5 rounded-lg border border-[#DCE5F5] bg-white text-[#526077] hover:text-[#263247]"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmPurgePhotos(true)}
+                className="h-8 px-3 rounded-lg border border-[#DCE5F5] bg-white text-[#526077] hover:text-[#263247] hover:border-[#5B8DEF] inline-flex items-center gap-1.5 font-medium"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Purge Expired Photos</span>
+              </button>
+            )}
           </div>
         </div>
 

@@ -30,6 +30,58 @@ export const DEFAULT_CHECK_IN_TEMPLATE =
 export const DEFAULT_CHECK_OUT_TEMPLATE =
   'Dear Parent, your child {student_name} of Class {class} has checked out at {time} on {date}. - School Administration';
 
+const RAW_SMS_EVENT_IDENTIFIERS = new Set([
+  'check_in',
+  'check_out',
+  'checkin',
+  'checkout',
+  'check-in',
+  'check-out',
+  'test',
+]);
+
+export function isRawSmsEventIdentifier(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  return RAW_SMS_EVENT_IDENTIFIERS.has(value.trim().toLowerCase());
+}
+
+export function resolveSafeSmsTemplate(
+  rawTemplate: string | null | undefined,
+  eventType: 'check_in' | 'check_out',
+  context?: { organizationId?: number; source?: string; silent?: boolean }
+): { template: string; usedFallback: boolean; reason?: 'empty' | 'raw_event_identifier' } {
+  const defaultTemplate =
+    eventType === 'check_in' ? DEFAULT_CHECK_IN_TEMPLATE : DEFAULT_CHECK_OUT_TEMPLATE;
+  const trimmed = typeof rawTemplate === 'string' ? rawTemplate.trim() : '';
+
+  if (!trimmed) {
+    if (!context?.silent) {
+      console.warn('[SMS] Saved SMS template is empty; using default template.', {
+        organizationId: context?.organizationId,
+        eventType,
+        source: context?.source || 'unknown',
+      });
+    }
+    return { template: defaultTemplate, usedFallback: true, reason: 'empty' };
+  }
+
+  if (isRawSmsEventIdentifier(trimmed)) {
+    if (!context?.silent) {
+      console.warn(
+        '[SMS] Saved SMS template contained a raw event identifier; using default template.',
+        {
+          organizationId: context?.organizationId,
+          eventType,
+          source: context?.source || 'unknown',
+        }
+      );
+    }
+    return { template: defaultTemplate, usedFallback: true, reason: 'raw_event_identifier' };
+  }
+
+  return { template: trimmed, usedFallback: false };
+}
+
 const ANDROID_ONLINE_WINDOW_MS = 90_000;
 const ANDROID_CLAIM_TIMEOUT_MS = 5 * 60_000;
 
@@ -253,8 +305,16 @@ export function serializeSmsSettings(settings: SmsSettingsRow): PublicSmsSetting
     dltEntityId: settings.dltEntityId || '',
     dltCheckInTemplateId: settings.dltCheckInTemplateId || '',
     dltCheckOutTemplateId: settings.dltCheckOutTemplateId || '',
-    checkInMessageTemplate: settings.checkInMessageTemplate || DEFAULT_CHECK_IN_TEMPLATE,
-    checkOutMessageTemplate: settings.checkOutMessageTemplate || DEFAULT_CHECK_OUT_TEMPLATE,
+    checkInMessageTemplate: resolveSafeSmsTemplate(settings.checkInMessageTemplate, 'check_in', {
+      organizationId: settings.organizationId,
+      source: 'serialize',
+      silent: true,
+    }).template,
+    checkOutMessageTemplate: resolveSafeSmsTemplate(settings.checkOutMessageTemplate, 'check_out', {
+      organizationId: settings.organizationId,
+      source: 'serialize',
+      silent: true,
+    }).template,
     updatedAt: settings.updatedAt,
   };
 }
@@ -385,6 +445,11 @@ export function validateDltId(value: unknown, fieldName: string, required = fals
     if (required) throw new ValidationError(`${fieldName} is required`);
     return '';
   }
+  if (isRawSmsEventIdentifier(cleaned)) {
+    throw new ValidationError(
+      `${fieldName} cannot be a raw event name like "check_in" or "check_out"`
+    );
+  }
   if (!/^[A-Za-z0-9_-]{6,40}$/.test(cleaned)) {
     throw new ValidationError(`${fieldName} must be 6–40 alphanumeric characters`);
   }
@@ -392,9 +457,14 @@ export function validateDltId(value: unknown, fieldName: string, required = fals
 }
 
 export function validateSmsTemplate(value: unknown, fieldName: string): string {
-  const cleaned = sanitizeMultilineText(value, 1000);
-  if (!cleaned.trim()) {
+  const cleaned = sanitizeMultilineText(value, 1000).trim();
+  if (!cleaned) {
     throw new ValidationError(`${fieldName} cannot be empty`);
+  }
+  if (isRawSmsEventIdentifier(cleaned)) {
+    throw new ValidationError(
+      `${fieldName} must contain an actual message, not a raw event name like "check_in" or "check_out"`
+    );
   }
   return cleaned;
 }
@@ -438,8 +508,10 @@ export function formatSmsDateTime(
   attendanceDate: string,
   countryCode = '+91'
 ): { formattedDate: string; formattedTime: string } {
+  const safeDate =
+    timestamp instanceof Date && !Number.isNaN(timestamp.getTime()) ? timestamp : new Date();
   const timeZone = countryCode === '+91' ? 'Asia/Kolkata' : undefined;
-  const formattedTime = timestamp.toLocaleTimeString('en-IN', {
+  const formattedTime = safeDate.toLocaleTimeString('en-IN', {
     ...(timeZone ? { timeZone } : {}),
     hour: '2-digit',
     minute: '2-digit',
@@ -448,7 +520,7 @@ export function formatSmsDateTime(
   });
 
   return {
-    formattedDate: attendanceDate,
+    formattedDate: attendanceDate?.trim() || safeDate.toISOString().slice(0, 10),
     formattedTime,
   };
 }
@@ -462,21 +534,27 @@ function formatClassLabelForTemplate(
   const cleanSection = (sectionName || '').trim();
   const shortClass = cleanClass.replace(/^class\s+/i, '').trim() || cleanClass;
   const shortSection = cleanSection.replace(/^section\s+/i, '').trim() || cleanSection;
+  const hasLiteralClassPrefix = /\bclass\s+\{\{?\s*class\s*\}?\}/i.test(template);
+  const emptyFallback = hasLiteralClassPrefix ? 'N/A' : 'Class';
 
   const fullClassLabel =
     cleanClass && shortSection
       ? `${cleanClass} - ${shortSection}`
-      : cleanClass || 'Class';
+      : cleanClass || shortSection || emptyFallback;
   const shortClassLabel =
     shortClass && shortSection
       ? `${shortClass} - ${shortSection}`
-      : shortClass || 'Class';
+      : shortClass || shortSection || emptyFallback;
 
-  const hasLiteralClassPrefix = /\bclass\s+\{\{?class\}?\}/i.test(template);
   return {
     fullClassLabel: hasLiteralClassPrefix ? shortClassLabel : fullClassLabel,
     shortClassLabel,
   };
+}
+
+function replacePlaceholder(template: string, name: string, value: string): string {
+  const pattern = new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}|\\{\\s*${name}\\s*\\}`, 'gi');
+  return template.replace(pattern, () => value);
 }
 
 export function renderSmsMessage(params: {
@@ -500,30 +578,152 @@ export function renderSmsMessage(params: {
     params.className || '',
     params.sectionName || ''
   );
+  const safeStudentName = (params.studentName || 'Student').trim() || 'Student';
+  const safeClassName = (params.className || '').trim() || shortClassLabel;
+  const safeSection = (params.sectionName || '').trim();
+  const safeRollNumber = (params.rollNumber || '').trim();
+  const safeSenderId = (params.senderId || '').trim();
 
-  return params.template
-    .replaceAll('{{student_name}}', params.studentName)
-    .replaceAll('{student_name}', params.studentName)
-    .replaceAll('{{studentName}}', params.studentName)
-    .replaceAll('{studentName}', params.studentName)
-    .replaceAll('{{class}}', fullClassLabel)
-    .replaceAll('{class}', fullClassLabel)
-    .replaceAll('{{className}}', params.className || shortClassLabel)
-    .replaceAll('{className}', params.className || shortClassLabel)
-    .replaceAll('{{section}}', params.sectionName || '')
-    .replaceAll('{section}', params.sectionName || '')
-    .replaceAll('{{division}}', params.sectionName || '')
-    .replaceAll('{division}', params.sectionName || '')
-    .replaceAll('{{time}}', formattedTime)
-    .replaceAll('{time}', formattedTime)
-    .replaceAll('{{rollNumber}}', params.rollNumber)
-    .replaceAll('{rollNumber}', params.rollNumber)
-    .replaceAll('{{roll_number}}', params.rollNumber)
-    .replaceAll('{roll_number}', params.rollNumber)
-    .replaceAll('{{date}}', formattedDate)
-    .replaceAll('{date}', formattedDate)
-    .replaceAll('{{senderId}}', params.senderId)
-    .replaceAll('{senderId}', params.senderId);
+  let output = params.template;
+  output = replacePlaceholder(output, 'student_name', safeStudentName);
+  output = replacePlaceholder(output, 'studentName', safeStudentName);
+  output = replacePlaceholder(output, 'class', fullClassLabel);
+  output = replacePlaceholder(output, 'className', safeClassName);
+  output = replacePlaceholder(output, 'section', safeSection);
+  output = replacePlaceholder(output, 'division', safeSection);
+  output = replacePlaceholder(output, 'time', formattedTime);
+  output = replacePlaceholder(output, 'rollNumber', safeRollNumber);
+  output = replacePlaceholder(output, 'roll_number', safeRollNumber);
+  output = replacePlaceholder(output, 'date', formattedDate);
+  output = replacePlaceholder(output, 'senderId', safeSenderId);
+  return output.trim();
+}
+
+function buildAdminAttendanceAlertBody(params: {
+  eventType: 'check_in' | 'check_out';
+  studentName: string;
+  className: string;
+  sectionName: string;
+  attendanceDate: string;
+  eventTimestamp: Date;
+  countryCode: string;
+}): string {
+  const { formattedDate, formattedTime } = formatSmsDateTime(
+    params.eventTimestamp,
+    params.attendanceDate,
+    params.countryCode || '+91'
+  );
+  const classShort = [
+    (params.className || '').replace(/^class\s+/i, '').trim() || params.className || '',
+    (params.sectionName || '').replace(/^section\s+/i, '').trim() || params.sectionName || '',
+  ]
+    .filter(Boolean)
+    .join(' - ');
+  const safeName = (params.studentName || 'Student').trim() || 'Student';
+  return `[Admin Alert] ${safeName}${classShort ? ` (Class ${classShort})` : ''} has ${
+    params.eventType === 'check_in' ? 'checked in' : 'checked out'
+  } at ${formattedTime} on ${formattedDate}.`;
+}
+
+function buildRenderedAttendanceSms(params: {
+  settings: SmsSettingsRow;
+  eventType: 'check_in' | 'check_out';
+  recipientType: 'parent' | 'admin';
+  studentName: string;
+  className: string;
+  sectionName: string;
+  rollNumber: string;
+  attendanceDate: string;
+  eventTimestamp: Date;
+  senderIdentity: string;
+  source: string;
+}): { messageBody: string; usedFallback: boolean } {
+  const countryCode = params.settings.countryCode || '+91';
+  const safeStudentName = (params.studentName || 'Student').trim() || 'Student';
+
+  if (params.recipientType === 'admin') {
+    return {
+      messageBody: buildAdminAttendanceAlertBody({
+        eventType: params.eventType,
+        studentName: safeStudentName,
+        className: params.className,
+        sectionName: params.sectionName,
+        attendanceDate: params.attendanceDate,
+        eventTimestamp: params.eventTimestamp,
+        countryCode,
+      }),
+      usedFallback: false,
+    };
+  }
+
+  const rawSavedTemplate =
+    params.eventType === 'check_in'
+      ? params.settings.checkInMessageTemplate
+      : params.settings.checkOutMessageTemplate;
+  const resolved = resolveSafeSmsTemplate(rawSavedTemplate, params.eventType, {
+    organizationId: params.settings.organizationId,
+    source: params.source,
+  });
+
+  const renderWith = (template: string) =>
+    renderSmsMessage({
+      template,
+      studentName: safeStudentName,
+      className: params.className || '',
+      sectionName: params.sectionName || '',
+      rollNumber: params.rollNumber || '',
+      attendanceDate: params.attendanceDate,
+      eventTimestamp: params.eventTimestamp,
+      senderId: params.senderIdentity,
+      countryCode,
+    });
+
+  let usedFallback = resolved.usedFallback;
+  let rendered = '';
+  try {
+    rendered = renderWith(resolved.template);
+  } catch (err) {
+    console.error('[SMS] Failed to render saved SMS template; using default template.', {
+      organizationId: params.settings.organizationId,
+      eventType: params.eventType,
+      source: params.source,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    rendered = '';
+  }
+
+  if (!rendered || isRawSmsEventIdentifier(rendered)) {
+    const defaultTemplate =
+      params.eventType === 'check_in' ? DEFAULT_CHECK_IN_TEMPLATE : DEFAULT_CHECK_OUT_TEMPLATE;
+    console.warn(
+      '[SMS] Rendered SMS body was empty or matched a raw event identifier; re-rendering with default template.',
+      {
+        organizationId: params.settings.organizationId,
+        eventType: params.eventType,
+        source: params.source,
+      }
+    );
+    usedFallback = true;
+    try {
+      rendered = renderWith(defaultTemplate);
+    } catch {
+      rendered = '';
+    }
+  }
+
+  if (!rendered || isRawSmsEventIdentifier(rendered)) {
+    const { formattedDate, formattedTime } = formatSmsDateTime(
+      params.eventTimestamp,
+      params.attendanceDate,
+      countryCode
+    );
+    usedFallback = true;
+    rendered = `Attendance update: ${safeStudentName} has ${
+      params.eventType === 'check_in' ? 'checked in' : 'checked out'
+    } at ${formattedTime} on ${formattedDate}.`;
+  }
+
+  return { messageBody: rendered, usedFallback };
 }
 
 export async function getOrCreateSmsSettings(organizationId: number): Promise<SmsSettingsRow> {
@@ -606,6 +806,7 @@ async function dispatchSmsViaGateway(params: {
   messageBody: string;
   eventType: SmsEventType;
   studentName: string;
+  className?: string;
   attendanceDate: string;
   formattedTime: string;
   dltEntityId: string;
@@ -618,15 +819,51 @@ async function dispatchSmsViaGateway(params: {
     senderIdentity,
     recipientE164,
     recipientIndian10,
-    messageBody,
     eventType,
     studentName,
+    className = '',
     attendanceDate,
     formattedTime,
     dltEntityId,
     dltTemplateId,
     idempotencyKey,
   } = params;
+  const messageBody = (params.messageBody || '').trim();
+  const maskedRecipient = maskParentPhoneNumber(recipientE164);
+
+  if (!messageBody || isRawSmsEventIdentifier(messageBody)) {
+    console.error('[SMS] Blocked dispatch of empty or raw event identifier message body.', {
+      organizationId: settings.organizationId,
+      provider,
+      eventType,
+      recipient: maskedRecipient,
+    });
+    return {
+      ok: false,
+      status: 'failed',
+      providerMessageId: '',
+      providerResponse: '',
+      errorMessage:
+        'Blocked invalid SMS body: rendered message is empty or contains only an event identifier.',
+    };
+  }
+
+  if ((provider === 'msg91' || provider === 'fast2sms') && isRawSmsEventIdentifier(dltTemplateId)) {
+    console.error('[SMS] Blocked dispatch with raw event identifier as DLT template ID.', {
+      organizationId: settings.organizationId,
+      provider,
+      eventType,
+      recipient: maskedRecipient,
+    });
+    return {
+      ok: false,
+      status: 'failed',
+      providerMessageId: '',
+      providerResponse: '',
+      errorMessage:
+        'Invalid DLT Template ID: configure the approved provider Template ID instead of "check_in" or "check_out".',
+    };
+  }
 
   if (provider === 'android_sim') {
     const mode = (settings.androidGatewayConnectionMode ||
@@ -705,12 +942,16 @@ async function dispatchSmsViaGateway(params: {
           phone: recipientE164,
           message: messageBody,
           text: messageBody,
+          body: messageBody,
+          messageBody,
+          content: messageBody,
           from: senderIdentity,
-          eventType,
           studentName,
+          className,
           attendanceDate,
           eventTime: formattedTime,
           idempotencyKey,
+          eventType,
         }),
         signal: controller.signal,
       });
@@ -840,6 +1081,8 @@ async function dispatchSmsViaGateway(params: {
               mobiles,
               student_name: studentName,
               studentName,
+              class: className,
+              className,
               time: formattedTime,
               date: attendanceDate,
               senderId: senderIdentity,
@@ -1064,16 +1307,22 @@ async function dispatchSmsViaGateway(params: {
         ...(gatewayApiKey ? { Authorization: `Bearer ${gatewayApiKey}` } : {}),
       },
       body: JSON.stringify({
-        eventType,
-        from: senderIdentity,
         to: recipientE164,
+        phone: recipientE164,
         message: messageBody,
+        text: messageBody,
+        body: messageBody,
+        messageBody,
+        content: messageBody,
+        from: senderIdentity,
         studentName,
+        className,
         attendanceDate,
         eventTime: formattedTime,
         dltEntityId,
         dltTemplateId,
         idempotencyKey,
+        eventType,
       }),
       signal: controller.signal,
     });
@@ -1253,6 +1502,15 @@ async function createAndDispatchSingleSms(params: {
     phoneLabel
   );
 
+  const safeMessageBody = (params.messageBody || '').trim();
+  const displayClassName = formatClassLabelForTemplate(
+    '{class}',
+    params.className || '',
+    params.sectionName || ''
+  ).fullClassLabel;
+  const gatewayClassName =
+    (params.className || '').trim() || (params.sectionName || '').trim() ? displayClassName : '';
+
   const insertedRows = await db
     .insert(smsNotifications)
     .values({
@@ -1265,7 +1523,7 @@ async function createAndDispatchSingleSms(params: {
       idempotencyKey: params.idempotencyKey,
       recipientPhone: phoneCheck.valid ? phoneCheck.e164 : sanitizeText(params.rawPhone, 40),
       senderIdentity,
-      messageBody: params.messageBody,
+      messageBody: safeMessageBody,
       gatewayProvider: provider,
       dltTemplateId: params.dltTemplateId,
       status: 'pending',
@@ -1280,6 +1538,28 @@ async function createAndDispatchSingleSms(params: {
   }
 
   const pendingRow = insertedRows[0];
+
+  if (!safeMessageBody || isRawSmsEventIdentifier(safeMessageBody)) {
+    const errMsg =
+      'Blocked invalid SMS body: rendered template is empty or contains only an event identifier.';
+    console.error('[SMS] Blocked saving/dispatching raw event identifier or empty SMS body.', {
+      organizationId: params.organizationId,
+      notificationId: pendingRow.id,
+      eventType: params.eventType,
+      recipientType: params.recipientType,
+      recipient: maskParentPhoneNumber(phoneCheck.valid ? phoneCheck.e164 : params.rawPhone),
+    });
+    const [failedRow] = await db
+      .update(smsNotifications)
+      .set({
+        status: 'failed',
+        errorMessage: errMsg,
+        updatedAt: new Date(),
+      })
+      .where(eq(smsNotifications.id, pendingRow.id))
+      .returning();
+    return { created: true, notification: failedRow };
+  }
 
   if (!phoneCheck.valid) {
     const [failedRow] = await db
@@ -1306,6 +1586,13 @@ async function createAndDispatchSingleSms(params: {
       result: 'Failed',
     });
 
+    console.warn('[SMS] Skipped dispatch due to missing/invalid phone number.', {
+      organizationId: params.organizationId,
+      notificationId: failedRow.id,
+      eventType: params.eventType,
+      recipientType: params.recipientType,
+    });
+
     return { created: true, notification: failedRow };
   }
 
@@ -1321,15 +1608,34 @@ async function createAndDispatchSingleSms(params: {
     senderIdentity,
     recipientE164: phoneCheck.e164,
     recipientIndian10: phoneCheck.indian10,
-    messageBody: params.messageBody,
+    messageBody: safeMessageBody,
     eventType: params.eventType,
     studentName: params.studentName,
+    className: gatewayClassName,
     attendanceDate: params.attendanceDate,
     formattedTime,
     dltEntityId: params.settings.dltEntityId || '',
     dltTemplateId: params.dltTemplateId,
     idempotencyKey: params.idempotencyKey,
   });
+
+  const dispatchLog = {
+    organizationId: params.organizationId,
+    notificationId: pendingRow.id,
+    provider,
+    eventType: params.eventType,
+    recipientType: params.recipientType,
+    recipient: maskParentPhoneNumber(phoneCheck.e164),
+    status: result.status,
+    messageLength: safeMessageBody.length,
+    ...(result.providerMessageId ? { providerMessageId: result.providerMessageId } : {}),
+    ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
+  };
+  if (result.ok) {
+    console.info('[SMS] Dispatch completed.', dispatchLog);
+  } else {
+    console.warn('[SMS] Dispatch failed.', dispatchLog);
+  }
 
   const now = new Date();
   const [finalRow] = await db
@@ -1429,25 +1735,34 @@ export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInpu
 
   const provider = (settings.gatewayProvider || 'android_sim') as SmsGatewayProvider;
   const senderIdentity = resolveSenderIdentity(settings, provider);
-  const template =
-    input.eventType === 'check_in'
-      ? settings.checkInMessageTemplate || DEFAULT_CHECK_IN_TEMPLATE
-      : settings.checkOutMessageTemplate || DEFAULT_CHECK_OUT_TEMPLATE;
   const dltTemplateId =
     input.eventType === 'check_in'
       ? settings.dltCheckInTemplateId || ''
       : settings.dltCheckOutTemplateId || '';
 
-  const parentMessageBody = renderSmsMessage({
-    template,
+  const { messageBody: parentMessageBody, usedFallback } = buildRenderedAttendanceSms({
+    settings,
+    eventType: input.eventType,
+    recipientType: 'parent',
     studentName: stu.fullName,
     className: stu.className || '',
     sectionName: stu.sectionName || '',
     rollNumber: stu.rollNumber,
     attendanceDate: input.attendanceDate,
     eventTimestamp: input.eventTimestamp,
-    senderId: senderIdentity,
-    countryCode: settings.countryCode || '+91',
+    senderIdentity,
+    source: 'attendance_trigger',
+  });
+
+  console.info('[SMS] Prepared attendance SMS notification.', {
+    organizationId: input.organizationId,
+    studentId: stu.id,
+    eventType: input.eventType,
+    provider,
+    usedFallbackTemplate: usedFallback,
+    messageLength: parentMessageBody.length,
+    parentEnabled: Boolean(settings.parentNotificationsEnabled),
+    adminEnabled: Boolean(settings.adminNotificationsEnabled),
   });
 
   let parentNotification: typeof smsNotifications.$inferSelect | undefined;
@@ -1487,22 +1802,19 @@ export async function triggerAttendanceParentSms(input: TriggerAttendanceSmsInpu
 
   // 2. Admin Mobile Notification (independent preference)
   if (settings.adminNotificationsEnabled && settings.adminMobileNumber.trim()) {
-    const { formattedDate, formattedTime } = formatSmsDateTime(
-      input.eventTimestamp,
-      input.attendanceDate,
-      settings.countryCode || '+91'
-    );
-    const classShort = [
-      (stu.className || '').replace(/^class\s+/i, '').trim() || stu.className || '',
-      (stu.sectionName || '').replace(/^section\s+/i, '').trim() || stu.sectionName || '',
-    ]
-      .filter(Boolean)
-      .join(' - ');
-    const adminMessageBody = `[Admin Alert] ${stu.fullName}${
-      classShort ? ` (Class ${classShort})` : ''
-    } has ${
-      input.eventType === 'check_in' ? 'checked in' : 'checked out'
-    } at ${formattedTime} on ${formattedDate}.`;
+    const { messageBody: adminMessageBody } = buildRenderedAttendanceSms({
+      settings,
+      eventType: input.eventType,
+      recipientType: 'admin',
+      studentName: stu.fullName,
+      className: stu.className || '',
+      sectionName: stu.sectionName || '',
+      rollNumber: stu.rollNumber,
+      attendanceDate: input.attendanceDate,
+      eventTimestamp: input.eventTimestamp,
+      senderIdentity,
+      source: 'attendance_trigger_admin',
+    });
 
     const adminRes = await createAndDispatchSingleSms({
       organizationId: input.organizationId,
@@ -1713,7 +2025,7 @@ export async function retryFailedSmsNotification(params: {
     }
   }
 
-  let messageBody = existing.messageBody;
+  let messageBody = (existing.messageBody || '').trim();
   let dltTemplateId = '';
   if (eventType === 'check_in' || eventType === 'check_out') {
     dltTemplateId =
@@ -1721,23 +2033,29 @@ export async function retryFailedSmsNotification(params: {
         ? settings.dltCheckInTemplateId || ''
         : settings.dltCheckOutTemplateId || '';
 
-    if (recipientType === 'parent') {
-      const template =
-        eventType === 'check_in'
-          ? settings.checkInMessageTemplate || DEFAULT_CHECK_IN_TEMPLATE
-          : settings.checkOutMessageTemplate || DEFAULT_CHECK_OUT_TEMPLATE;
-      messageBody = renderSmsMessage({
-        template,
+    if (recipientType === 'parent' || !messageBody || isRawSmsEventIdentifier(messageBody)) {
+      messageBody = buildRenderedAttendanceSms({
+        settings,
+        eventType,
+        recipientType,
         studentName,
         className,
         sectionName,
         rollNumber,
         attendanceDate: existing.attendanceDate,
         eventTimestamp: existing.eventTimestamp,
-        senderId: senderIdentity,
-        countryCode: settings.countryCode || '+91',
-      });
+        senderIdentity,
+        source: 'retry',
+      }).messageBody;
     }
+  } else if (!messageBody || isRawSmsEventIdentifier(messageBody)) {
+    const { formattedDate, formattedTime } = formatSmsDateTime(
+      existing.eventTimestamp,
+      existing.attendanceDate,
+      settings.countryCode || '+91'
+    );
+    const brandName = getPublicBrandingSync(params.organizationId).websiteName;
+    messageBody = `${brandName} SMS Test: Personal SIM Gateway check at ${formattedTime} on ${formattedDate}.`;
   }
 
   const phoneCheck = normalizeParentPhoneNumber(
@@ -1771,6 +2089,10 @@ export async function retryFailedSmsNotification(params: {
     existing.attendanceDate,
     settings.countryCode || '+91'
   );
+  const retryGatewayClassName =
+    className.trim() || sectionName.trim()
+      ? formatClassLabelForTemplate('{class}', className, sectionName).fullClassLabel
+      : '';
 
   const result = await dispatchSmsViaGateway({
     provider,
@@ -1781,11 +2103,24 @@ export async function retryFailedSmsNotification(params: {
     messageBody,
     eventType,
     studentName,
+    className: retryGatewayClassName,
     attendanceDate: existing.attendanceDate,
     formattedTime,
     dltEntityId: settings.dltEntityId || '',
     dltTemplateId,
     idempotencyKey: existing.idempotencyKey,
+  });
+
+  console.info('[SMS] Retried failed SMS notification.', {
+    organizationId: params.organizationId,
+    notificationId: existing.id,
+    provider,
+    eventType,
+    recipientType,
+    recipient: maskParentPhoneNumber(phoneCheck.e164),
+    status: result.status,
+    messageLength: messageBody.length,
+    ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
   });
 
   const now = new Date();
@@ -2046,10 +2381,17 @@ export async function pollPendingAndroidSms(params: {
   }
 
   const now = new Date();
+  let repairedCount = 0;
+  const senderIdentity = resolveSenderIdentity(params.settings, 'android_sim');
   const claimedRows: Array<{
     id: number;
     to: string;
+    phone: string;
     message: string;
+    text: string;
+    body: string;
+    messageBody: string;
+    content: string;
     eventType: string;
     recipientType: string;
     attendanceDate: string;
@@ -2075,10 +2417,95 @@ export async function pollPendingAndroidSms(params: {
 
     if (claimed.length > 0) {
       const row = claimed[0];
+      let safeMessage = (row.messageBody || '').trim();
+
+      if (!safeMessage || isRawSmsEventIdentifier(safeMessage)) {
+        const rowEventType = row.eventType as SmsEventType;
+        if (rowEventType === 'check_in' || rowEventType === 'check_out') {
+          let studentName = 'Student';
+          let className = '';
+          let sectionName = '';
+          let rollNumber = '';
+
+          if (row.studentId) {
+            const [stu] = await db
+              .select({
+                fullName: students.fullName,
+                rollNumber: students.rollNumber,
+                className: classes.name,
+                sectionName: divisions.name,
+              })
+              .from(students)
+              .leftJoin(classes, eq(students.classId, classes.id))
+              .leftJoin(divisions, eq(students.divisionId, divisions.id))
+              .where(
+                and(
+                  eq(students.id, row.studentId),
+                  eq(students.organizationId, params.settings.organizationId)
+                )
+              )
+              .limit(1);
+            if (stu) {
+              studentName = stu.fullName;
+              className = stu.className || '';
+              sectionName = stu.sectionName || '';
+              rollNumber = stu.rollNumber || '';
+            }
+          }
+
+          safeMessage = buildRenderedAttendanceSms({
+            settings: params.settings,
+            eventType: rowEventType,
+            recipientType: (row.recipientType === 'admin' ? 'admin' : 'parent'),
+            studentName,
+            className,
+            sectionName,
+            rollNumber,
+            attendanceDate: row.attendanceDate,
+            eventTimestamp: row.eventTimestamp,
+            senderIdentity: row.senderIdentity || senderIdentity,
+            source: 'android_poll_repair',
+          }).messageBody;
+        } else {
+          const { formattedDate, formattedTime } = formatSmsDateTime(
+            row.eventTimestamp,
+            row.attendanceDate,
+            params.settings.countryCode || '+91'
+          );
+          const brandName = getPublicBrandingSync(params.settings.organizationId).websiteName;
+          safeMessage = `${brandName} SMS Test: Personal SIM Gateway check at ${formattedTime} on ${formattedDate}.`;
+        }
+
+        await db
+          .update(smsNotifications)
+          .set({
+            messageBody: safeMessage,
+            updatedAt: now,
+          })
+          .where(eq(smsNotifications.id, row.id));
+
+        repairedCount += 1;
+        console.warn(
+          '[SMS] Repaired queued raw/empty SMS body before Android gateway poll delivery.',
+          {
+            organizationId: params.settings.organizationId,
+            notificationId: row.id,
+            eventType: row.eventType,
+            recipient: maskParentPhoneNumber(row.recipientPhone),
+            repairedLength: safeMessage.length,
+          }
+        );
+      }
+
       claimedRows.push({
         id: row.id,
         to: row.recipientPhone,
-        message: row.messageBody,
+        phone: row.recipientPhone,
+        message: safeMessage,
+        text: safeMessage,
+        body: safeMessage,
+        messageBody: safeMessage,
+        content: safeMessage,
         eventType: row.eventType,
         recipientType: row.recipientType,
         attendanceDate: row.attendanceDate,
@@ -2086,6 +2513,12 @@ export async function pollPendingAndroidSms(params: {
       });
     }
   }
+
+  console.info('[SMS] Android gateway claimed queued SMS messages.', {
+    organizationId: params.settings.organizationId,
+    count: claimedRows.length,
+    repairedCount,
+  });
 
   return claimedRows;
 }

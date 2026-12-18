@@ -10,6 +10,7 @@ import { AdminDashboardView } from './components/AdminDashboardView.tsx';
 import { AttendanceRegister } from './components/AttendanceRegister.tsx';
 import { AuthScreen } from './components/AuthScreen.tsx';
 import { ClassesView } from './components/ClassesView.tsx';
+import { ContinueScanningView } from './components/ContinueScanningView.tsx';
 import { GoogleSheetsView } from './components/GoogleSheetsView.tsx';
 import { ManageAdminsView } from './components/ManageAdminsView.tsx';
 import { MessagesView } from './components/MessagesView.tsx';
@@ -467,6 +468,14 @@ export default function App() {
                 onMessageStudent={handleMessageStudent}
               />
             ))}
+
+          {activeTab === 'continue_scanning' && user.role === 'teacher' && (
+            <ContinueScanningView
+              user={user}
+              organization={organization}
+              onAttendanceRecorded={handleRefreshWorkspace}
+            />
+          )}
 
           {activeTab === 'classes' && user.role !== 'student' && (
             <ClassesView

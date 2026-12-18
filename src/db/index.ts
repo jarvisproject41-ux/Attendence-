@@ -699,6 +699,16 @@ function initializeSchema(sqlite: Database.Database) {
       'Dear Parent, your student {{studentName}} is out from class on {{date}} at {{time}}. - {{senderId}}',
       'Dear Parent, Your child {{student_name}} has successfully checked out at {{time}}. Thank you.'
     );
+
+    UPDATE sms_settings
+    SET check_in_message_template = 'Dear Parent, your child {student_name} of Class {class} has checked in at {time} on {date}. - School Administration'
+    WHERE TRIM(COALESCE(check_in_message_template, '')) = ''
+       OR LOWER(TRIM(check_in_message_template)) IN ('check_in', 'check_out', 'checkin', 'checkout', 'check-in', 'check-out', 'test');
+
+    UPDATE sms_settings
+    SET check_out_message_template = 'Dear Parent, your child {student_name} of Class {class} has checked out at {time} on {date}. - School Administration'
+    WHERE TRIM(COALESCE(check_out_message_template, '')) = ''
+       OR LOWER(TRIM(check_out_message_template)) IN ('check_in', 'check_out', 'checkin', 'checkout', 'check-in', 'check-out', 'test');
   `);
 
   if (!process.env.MSG91_AUTH_KEY?.trim()) {

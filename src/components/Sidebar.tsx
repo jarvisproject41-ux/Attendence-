@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   LogOut,
   MessageSquare,
+  ScanLine,
   Settings,
   Shield,
   UserCheck,
@@ -41,6 +42,7 @@ const ALL_NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, accent: 'text-[#5B8DEF]', roles: ['admin', 'teacher'] },
   { id: 'attendance', label: 'Attendance', icon: CheckSquare, accent: 'text-[#55BFA5]', roles: ['admin', 'teacher', 'student'] },
+  { id: 'continue_scanning', label: 'Continue Scanning', icon: ScanLine, accent: 'text-[#55BFA5]', roles: ['teacher'] },
   { id: 'classes', label: 'All Classes', icon: FolderKanban, accent: 'text-[#A78BFA]', roles: ['admin', 'teacher'] },
   { id: 'schedule', label: 'Class Schedule', icon: CalendarDays, accent: 'text-[#FFB86B]', roles: ['admin', 'teacher', 'student'] },
   { id: 'students', label: 'Students', icon: GraduationCap, accent: 'text-[#5B8DEF]', roles: ['admin', 'teacher'] },

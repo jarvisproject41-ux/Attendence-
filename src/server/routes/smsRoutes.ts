@@ -27,6 +27,7 @@ import {
   pollPendingAndroidSms,
   recordAndroidGatewayHeartbeat,
   reportAndroidSmsOutcome,
+  resolveSafeSmsTemplate,
   retryFailedSmsNotification,
   sendAdminTestSms,
   serializeSmsSettings,
@@ -95,6 +96,7 @@ router.post('/android-gateway/heartbeat', sensitiveMutationLimiter, async (req, 
 });
 
 router.post('/android-gateway/poll', sensitiveMutationLimiter, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const token = extractGatewayToken(req);
     const requestedOrgId = parseOptionalPositiveInt(
@@ -254,6 +256,7 @@ router.post('/webhook/delivery', sensitiveMutationLimiter, async (req, res) => {
 router.use(requireAuth, requireRole('admin'));
 
 router.get('/settings', async (req: AuthRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const authUser = req.authUser!;
     const rawSettings = await getOrCreateSmsSettings(authUser.organizationId);
@@ -270,6 +273,7 @@ router.get('/settings', async (req: AuthRequest, res) => {
 });
 
 router.put('/settings', sensitiveMutationLimiter, async (req: AuthRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const authUser = req.authUser!;
     const current = await getOrCreateSmsSettings(authUser.organizationId);
@@ -328,7 +332,9 @@ router.put('/settings', sensitiveMutationLimiter, async (req: AuthRequest, res) 
         ? Boolean(body.adminNotificationsEnabled)
         : current.adminNotificationsEnabled ?? false;
 
-    if (nextAdminEnabled && !nextAdminMobile) {
+    const updatingAdminAlerts =
+      body.adminNotificationsEnabled !== undefined || body.adminMobileNumber !== undefined;
+    if (updatingAdminAlerts && nextAdminEnabled && !nextAdminMobile) {
       throw new ValidationError(
         'Enter a valid Admin Mobile Number before enabling Admin Mobile SMS Notifications.'
       );
@@ -369,15 +375,30 @@ router.put('/settings', sensitiveMutationLimiter, async (req: AuthRequest, res) 
         ? validateDltId(body.dltCheckOutTemplateId, 'Check-out DLT Template ID', false)
         : current.dltCheckOutTemplateId || '';
 
-    const nextCheckInMsgTemplate =
+    const rawCheckInTemplate =
       body.checkInMessageTemplate !== undefined
-        ? validateSmsTemplate(body.checkInMessageTemplate, 'Check-in SMS template')
-        : current.checkInMessageTemplate;
+        ? body.checkInMessageTemplate
+        : body.check_in_message_template;
+    const rawCheckOutTemplate =
+      body.checkOutMessageTemplate !== undefined
+        ? body.checkOutMessageTemplate
+        : body.check_out_message_template;
+
+    const nextCheckInMsgTemplate =
+      rawCheckInTemplate !== undefined
+        ? validateSmsTemplate(rawCheckInTemplate, 'Check-in SMS template')
+        : resolveSafeSmsTemplate(current.checkInMessageTemplate, 'check_in', {
+            organizationId: authUser.organizationId,
+            source: 'settings_update_preserve',
+          }).template;
 
     const nextCheckOutMsgTemplate =
-      body.checkOutMessageTemplate !== undefined
-        ? validateSmsTemplate(body.checkOutMessageTemplate, 'Check-out SMS template')
-        : current.checkOutMessageTemplate;
+      rawCheckOutTemplate !== undefined
+        ? validateSmsTemplate(rawCheckOutTemplate, 'Check-out SMS template')
+        : resolveSafeSmsTemplate(current.checkOutMessageTemplate, 'check_out', {
+            organizationId: authUser.organizationId,
+            source: 'settings_update_preserve',
+          }).template;
 
     const [updated] = await db
       .update(smsSettings)
@@ -420,6 +441,17 @@ router.put('/settings', sensitiveMutationLimiter, async (req: AuthRequest, res) 
       result: 'Success',
     });
 
+    const templatesUpdated = rawCheckInTemplate !== undefined || rawCheckOutTemplate !== undefined;
+    console.info('[SMS] Settings updated.', {
+      organizationId: authUser.organizationId,
+      userId: authUser.id,
+      enabled: updated.enabled,
+      provider: updated.gatewayProvider,
+      templatesUpdated,
+      checkInTemplateLength: updated.checkInMessageTemplate.length,
+      checkOutTemplateLength: updated.checkOutMessageTemplate.length,
+    });
+
     res.json({
       settings: serializeSmsSettings(updated),
       providerCredentialsConfigured: getSmsProviderEnvStatus(),
@@ -437,6 +469,7 @@ router.post(
   '/android-gateway/generate-token',
   sensitiveMutationLimiter,
   async (req: AuthRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const authUser = req.authUser!;
       const result = await generateAndroidGatewayToken({
@@ -483,6 +516,7 @@ router.post('/test', sensitiveMutationLimiter, async (req: AuthRequest, res) => 
 });
 
 router.get('/notifications', async (req: AuthRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const authUser = req.authUser!;
     const eventType = req.query.eventType

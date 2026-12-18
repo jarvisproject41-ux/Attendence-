@@ -3,6 +3,7 @@ export type UserRole = 'admin' | 'teacher' | 'student';
 export type NavTab =
   | 'dashboard'
   | 'attendance'
+  | 'continue_scanning'
   | 'classes'
   | 'schedule'
   | 'students'

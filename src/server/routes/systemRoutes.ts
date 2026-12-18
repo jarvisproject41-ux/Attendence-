@@ -333,6 +333,12 @@ router.patch('/settings', requireRole('admin'), sensitiveMutationLimiter, async 
 
     const mergedSettings = {
       ...current.settings,
+      ...(rawSettings.requirePhotoConsent !== undefined
+        ? { requirePhotoConsent: Boolean(rawSettings.requirePhotoConsent) }
+        : {}),
+      ...(rawSettings.allowManualCheckInByTeacher !== undefined
+        ? { allowManualCheckInByTeacher: Boolean(rawSettings.allowManualCheckInByTeacher) }
+        : {}),
       ...(rawSettings.requirePhotoVerification !== undefined
         ? { requirePhotoVerification: Boolean(rawSettings.requirePhotoVerification) }
         : {}),
